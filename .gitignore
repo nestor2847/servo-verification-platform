@@ -221,3 +221,22 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+
+# UAV project local files
+/uav_env/
+/logs/
+*.py[cod]
+.env.*
+!.env.example
+secrets/
+credentials/
+.aws/
+.ssh/
+.netrc
+*.pem
+*.key
+*.p12
+*.pfx
+password*.txt
+credentials*.json
