@@ -89,3 +89,12 @@ arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware
 正式版尚未燒錄。待驗證項目包括兩款 IMU 的初始化、斷線恢復、UART 吞吐與 100 Hz 實測、零點及濾波誤差、伺服行程、Yaw 的校正係數和三個方向符號。12/3～12/5 報告的實測結果來自測試程式。
 
 硬體驗證後，以同一環境及命令重新編譯，成功使用 Flash 316,987 bytes（24%）、全域變數 RAM 23,880 bytes（7%）。使用者已驗證 Pitch／Yaw 正負方向、陀螺儀量程調整、Pitch 校正及遲滯。實測細節見 [正式韌體 V1 硬體驗證](docs/TEST_REPORT_2026-12-05.md#正式韌體-v1-硬體驗證)。本次未重新燒錄或重測，其餘項目仍待驗證。
+
+
+## Python V8 驗證（2026-12-05，Perth）
+
+新增硬體監看、Pitch autotest 與校正前後比較、Yaw 功能測試及 CSV 回放。規格見 [PYTHON_V8_SPEC.md](docs/PYTHON_V8_SPEC.md)。執行方式見 README。
+
+在 Windows 的專案 `.venv` 執行 `python -B -m pytest -q`，pytest 9.2.0、Matplotlib Agg，27 項通過（含 V6／V7）。另以 FakeDevice、5 個目標、每組 3 次執行兩組 Pitch 校正比較，30/30 次穩定，PASS，掉包及壞資料行皆為 0，有效取樣率 100 Hz。以上為模擬。
+
+待硬體驗證：COM 埠重開機／校正握手、持續 UART 吞吐與掉包、GUI／終端指令及關閉清理、Pitch 固定方向與穩定門檻、Yaw `YAW_GYRO_SIGN` 與反應時間。FakeDevice 未連接 ESP32。
