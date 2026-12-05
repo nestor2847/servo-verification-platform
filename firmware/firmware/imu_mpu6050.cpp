@@ -31,9 +31,9 @@ bool ImuMpu6050::startBus() {
 bool ImuMpu6050::init() {
   id_ = 0;
   if (!readRegs(0x75, &id_, 1) || (id_ != 0x68 && id_ != 0x70)) return false;
-  // 固定為 ±250°/s 與 ±2 g，確保濾波的陀螺儀比例和輸出單位一致。
+  // 固定為 ±1000°/s 與 ±2 g，確保濾波的陀螺儀比例和輸出單位一致。
   if (!writeReg(0x6B, 0x00) || !writeReg(0x1A, 0x03) ||
-      !writeReg(0x1B, 0x00) || !writeReg(0x1C, 0x00)) return false;
+      !writeReg(0x1B, 0x10) || !writeReg(0x1C, 0x00)) return false;
   // 0x1D 在 MPU6500 是 ACCEL_CONFIG2；MPU6050 的加速度 DLPF 由 0x1A 控制。
   return id_ != 0x70 || writeReg(0x1D, 0x03);
 }
