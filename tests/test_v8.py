@@ -38,7 +38,8 @@ class FakeDevice:
             if self.zero_at is not None and self.clock >= self.zero_at:
                 self.calibrated = True
             zero = "YES" if self.calibrated else "BUSY" if self.zero_at is not None else "NO"
-            response = f"OK STATUS P=0 Y=0 IMU=OK WHO_AM_I=0x70 ZERO={zero} pitch0=0.00 gyroBias=0,0,0"
+            calibration = "pitch0=-2.50 gyroBias=1.25,2.50,-3.00" if self.zero_at else "pitch0=0.00 gyroBias=0,0,0"
+            response = f"OK STATUS P=0 Y=0 IMU=OK WHO_AM_I=0x70 ZERO={zero} {calibration}"
         elif text == "ZERO":
             response = "OK ZERO START"
             self.zero_at = self.clock + 3.0
@@ -361,3 +362,38 @@ def test_closing_live_window_still_cleans_up(tmp_path, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         v8.run(args, lambda port, baud: device, label="模擬")
     assert device.closed and device.commands[-2:] == ["STREAM OFF", "HOME"]
+
+
+@pytest.mark.parametrize("compare", [False, True])
+def test_pitch_run_uses_fresh_calibration_before_stream(tmp_path, compare):
+    class TimedDevice(FakeDevice):
+        def __init__(self):
+            super().__init__(zero_message=False)
+            self.sent_at = []
+
+        def write(self, text):
+            self.sent_at.append((text, self.now()))
+            super().write(text)
+
+    device = TimedDevice()
+    argv = ["autotest", "--port", "FAKE", "--targets", "10", "--repeats", "1", "--out", str(tmp_path)]
+    if compare:
+        argv.append("--compare")
+    assert v8.run(v8.parse_args(argv), lambda _port, _baud: device, label="模擬")
+
+    assert device.commands[:5] == ["STATUS", "HOME", "ZERO", "STATUS", "STREAM ON"]
+    assert device.commands.count("ZERO") == 1
+    assert device.sent_at[2][1] >= device.sent_at[1][1] + 2
+    assert device.sent_at[4][1] >= device.zero_at
+    [report] = tmp_path.glob("*/report.md")
+    body = report.read_text(encoding="utf-8")
+    assert "本次零點校正：pitch0 = -2.50°，陀螺儀偏移 = 1.25,2.50,-3.00 counts" in body
+
+
+def test_monitor_prints_zero_reminder_without_forcing_calibration(tmp_path, monkeypatch, capsys):
+    device = FakeDevice(zero_message=False)
+    monkeypatch.setattr(v8, "monitor", lambda _session: True)
+    args = v8.parse_args(["monitor", "--port", "FAKE", "--out", str(tmp_path)])
+    assert v8.run(args, lambda _port, _baud: device, label="模擬")
+    assert "如雲台曾被移動，請在 HOME 後輸入 ZERO" in capsys.readouterr().out
+    assert device.commands == ["STATUS", "STREAM ON", "STREAM OFF", "HOME"]

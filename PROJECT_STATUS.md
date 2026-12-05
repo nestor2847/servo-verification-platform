@@ -112,3 +112,10 @@ arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware
 - Windows 專案 .venv 執行 `python -B -m pytest -q`，pytest 9.2.0、Matplotlib Agg，共 43 項通過。驗證姿態方向、模型重疊與色彩、視角保留、背景重繪及不同速度的回放時間軸。
 - TkAgg 與 FakeDevice 模擬測試，monitor 為 12.80 Hz、autotest --compare --live 為 12.90 Hz，兩次均為 100 Hz 資料取樣及 0 掉包。autotest 4/4 次穩定、PASS。截圖存於本機忽略的 logs。
 - 以 100 倍速驗證 21:41:33 compare 的 raw.csv 能播放至結尾，共 15,090 筆。尚待用原速與真實動作比對，以及確認實機的 Pitch、Yaw、長時間傳輸與滑鼠旋轉。
+
+
+### V8 視角快捷鍵、繪圖限點與測試前校正
+
+- 使用者回報前版實機驗證通過。抬頭與 Yaw 右轉方向正確，連線未重開機、結束未卡住，約 3 分鐘收到 18,165 筆、100 Hz、零掉包，畫面 12.2 Hz。
+- Windows 專案 .venv 執行 `python -B -m pytest -q`，pytest 9.2.0、Matplotlib Agg，48 項通過。包含視角快捷鍵、繪圖限點、校正順序與報告欄位。
+- 同一筆電的 FakeDevice／TkAgg monitor 對照使用約 10 秒預填資料及 6.5 秒顯示。最終一組由 11.96 Hz（42a3022）到 12.33 Hz（本次），均 100 Hz、零掉包。短測更新率會波動，尚未實機測量本次版本。

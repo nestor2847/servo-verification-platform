@@ -6,6 +6,12 @@ import numpy as np
 
 HISTORY_SECONDS = 10
 UPDATE_MS = 67
+MAX_TREND_POINTS = 300
+CAMERAS = {
+    "1": ("斜上方", 25, -140),
+    "2": ("側面", 0, -90),
+    "3": ("正上方", 90, -90),
+}
 
 
 def attitude_to_xyz(points, roll, pitch, yaw):
@@ -62,7 +68,11 @@ class LiveView:
         self.model.set(xlim=(-1.8, 1.8), ylim=(-1.8, 1.8), zlim=(-1.8, 1.8),
                        xlabel="X", ylabel="Y", zlabel="Z")
         self.model.set_box_aspect((1, 1, 1))
-        self.model.view_init(elev=25, azim=-140)
+        _, elevation, azimuth = CAMERAS["1"]
+        self.model.view_init(elev=elevation, azim=azimuth)
+        self.camera_caption = figure.text(0.25, 0.865, "", ha="center", fontsize=9, **font)
+        self.camera_pose = None
+        self._update_camera_caption()
         self.model.text2D(0.5, -0.04, "Yaw 為命令值（MPU6050 無磁力計）",
                           transform=self.model.transAxes, ha="center", **font)
         segments = model_segments()
@@ -118,6 +128,26 @@ class LiveView:
         for artist in self.artists:
             artist.set_animated(self.blit)
         figure.canvas.mpl_connect("draw_event", self._on_canvas_draw)
+        figure.canvas.mpl_connect("key_press_event", self._on_camera_key)
+
+    def _update_camera_caption(self):
+        current = (self.model.elev, self.model.azim, self.model.roll)
+        if current == self.camera_pose:
+            return
+        self.camera_pose = current
+        self.background = None
+        name = next((label for label, elev, azim in CAMERAS.values()
+                     if current == (elev, azim, 0)), "自訂")
+        shortcuts = "　".join(f"{key} {label}" for key, (label, _, _) in CAMERAS.items())
+        self.camera_caption.set_text(f"目前視角：{name}　｜　{shortcuts}")
+
+    def _on_camera_key(self, event):
+        if event.key in CAMERAS:
+            _, elevation, azimuth = CAMERAS[event.key]
+            self.model.view_init(elev=elevation, azim=azimuth, roll=0)
+            self._update_camera_caption()
+            self.background = None
+            self.figure.canvas.draw_idle()
 
     def _on_canvas_draw(self, event):
         if event.canvas.is_saving():
@@ -159,6 +189,7 @@ class LiveView:
 
     def update(self, samples, subtitle, *, rate, dropped):
         self.subtitle.set_text(subtitle)
+        self._update_camera_caption()
         if samples:
             latest = samples[-1]
             angles = ((0, latest.cmdP, latest.cmdY), (latest.roll, latest.pitch, latest.cmdY))
@@ -167,9 +198,14 @@ class LiveView:
                 points = attitude_to_xyz(self.model_points, *pose)
                 for line, segment in zip(lines, np.split(points, self.segment_ends)):
                     line.set_data_3d(*segment.T)
-            times = [sample.pc_time - latest.pc_time for sample in samples]
+            # 只縮減畫面資料，保留完整樣本給 CSV、接收品質與測試判定。
+            trend_samples = samples
+            if len(samples) > MAX_TREND_POINTS:
+                indices = np.linspace(0, len(samples) - 1, MAX_TREND_POINTS, dtype=int)
+                trend_samples = [samples[index] for index in indices]
+            times = [sample.pc_time - latest.pc_time for sample in trend_samples]
             for field, line in self.trends.items():
-                line.set_data(times, [getattr(sample, field) for sample in samples])
+                line.set_data(times, [getattr(sample, field) for sample in trend_samples])
             for axis, fields in zip(self.axes, (("cmdP", "pitch"), ("roll",), ("cmdY",))):
                 lo, hi = axis.get_ylim()
                 readings = [value for field in fields for value in self.trends[field].get_ydata()]

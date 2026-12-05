@@ -212,11 +212,10 @@ class Session:
         while self.now() < deadline:
             yield self.receive(min(0.10, deadline - self.now()))
 
-    def wait_ready(self):
+    def wait_ready(self, *, recalibrate=False):
         deadline = self.now() + 10
         status = "尚無 STATUS 回應"
         homed = False
-        zero_started = False
         while self.now() < deadline:
             try:
                 status = self.send_command("STATUS", timeout=min(0.5, deadline - self.now()))
@@ -224,27 +223,40 @@ class Session:
                 continue
             if status.startswith("OK STATUS"):
                 fields = status.split()
-                if "ZERO=YES" in fields and not zero_started:
+                if recalibrate and ("ZERO=YES" in fields or "ZERO=NO" in fields):
+                    self.require("HOME")
+                    for _ in self.until(self.now() + 2):
+                        pass
+                    before = self.zero_completions
+                    self.require("ZERO")
+                    return self.finish_zero(before, self.now() + 10)
+                if "ZERO=YES" in fields:
                     return status
-                if "ZERO=NO" in fields and not zero_started:
+                if "ZERO=NO" in fields:
                     if not homed:
                         self.require("HOME")
                         homed = True
                     before = self.zero_completions
                     response = self.send_command("ZERO")
                     if response == "OK ZERO START":
-                        zero_started = True
-                        # START 後的 OK ZERO 可能和下一筆 STATUS 一起抵達。
-                        for _ in self.until(deadline):
-                            if self.zero_completions > before:
-                                return self.require("STATUS")
-                        break
+                        return self.finish_zero(before, deadline)
                     if response not in ("ERR ZERO not at HOME", "ERR ZERO busy"):
                         raise RuntimeError(f"ESP32 零點校正失敗：{response}")
             # 開機可能已在自動校正；等待完成後再查詢，不重複發 ZERO。
             for _ in self.until(min(deadline, self.now() + 0.15)):
                 pass
         raise TimeoutError(f"ESP32 未在期限內完成零點校正：{status}")
+
+    def finish_zero(self, previous_count, deadline):
+        # START 只是受理。收到本次 OK ZERO 後才查詢校正結果。
+        while self.zero_completions == previous_count and self.now() < deadline:
+            self.receive(min(0.1, deadline - self.now()))
+        if self.zero_completions == previous_count:
+            raise TimeoutError("ESP32 未在期限內回覆 OK ZERO")
+        status = self.require("STATUS")
+        if "ZERO=YES" not in status.split():
+            raise RuntimeError(f"ESP32 零點校正未就緒：{status}")
+        return status
 
     def send_command(self, text, timeout=2.0):
         text = " ".join(text.upper().split())
@@ -499,6 +511,10 @@ def report_autotest(session, args, status, rows):
     failures = failures_for(stats, session.quality, args.max_mean_error, args.max_std, args.max_drop_rate / 100)
     write_results(session.output, RESULT_FIELDS, rows)
     lines = report_header(session, "Pitch 自動測試", status, failures)
+    calibration = dict(part.split("=", 1) for part in status.split() if "=" in part)
+    pitch0 = calibration.get("pitch0", "—")
+    bias = calibration.get("gyroBias", "—")
+    lines.extend([f"- 本次零點校正：pitch0 = {pitch0}°，陀螺儀偏移 = {bias} counts（X／Y／Z）。", ""])
     lines.extend([f"- 門檻：平均誤差絕對值 ≤ {args.max_mean_error:g}°、樣本標準差 ≤ {args.max_std:g}°、"
                   f"每次 3 秒內穩定、掉包率 ≤ {args.max_drop_rate:g}%。",
                   "- 樣本標準差使用 ddof=1；有效量測少於兩筆時顯示 —，不套用該項門檻。", "",
@@ -789,7 +805,9 @@ def run(args, device_factory=SerialDevice, *, label="實測"):
         device.close()
         raise
     try:
-        status = session.wait_ready()
+        status = session.wait_ready(recalibrate=args.mode == "autotest")
+        if args.mode == "monitor":
+            print("如雲台曾被移動，請在 HOME 後輸入 ZERO")
         session.require("STREAM ON")
         if args.mode == "monitor":
             return monitor(session)

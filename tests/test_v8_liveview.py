@@ -86,3 +86,36 @@ def test_blit_recaches_rotated_camera():
         view.render()
     assert view.frame_count == 2
     assert (view.model.elev, view.model.azim) == (28, 42)
+
+
+def test_camera_shortcuts_and_caption():
+    from matplotlib.backend_bases import KeyEvent
+
+    figure = Figure()
+    canvas = FigureCanvasAgg(figure)
+    view = LiveView(figure, "V8 | SIMULATION")
+    canvas.draw_idle = lambda: None
+    assert "目前視角：斜上方" in view.camera_caption.get_text()
+    for key, name, pose in (("2", "側面", (0, -90)), ("3", "正上方", (90, -90)),
+                            ("1", "斜上方", (25, -140))):
+        canvas.callbacks.process("key_press_event", KeyEvent("key_press_event", canvas, key))
+        assert (view.model.elev, view.model.azim) == pose
+        caption = view.camera_caption.get_text()
+        assert f"目前視角：{name}" in caption
+        assert "1 斜上方" in caption and "2 側面" in caption and "3 正上方" in caption
+    view.model.view_init(elev=50, azim=12)
+    view.update([], "monitor", rate=100, dropped=0)
+    assert "目前視角：自訂" in view.camera_caption.get_text()
+
+
+def test_liveview_thins_only_trends_and_keeps_endpoints():
+    figure = Figure()
+    FigureCanvasAgg(figure)
+    view = LiveView(figure, "V8 | SIMULATION")
+    samples = [sample(i / 100, pitch=i / 100) for i in range(1001)]
+    view.update(samples, "monitor", rate=100, dropped=4)
+    times = view.trends["pitch"].get_xdata()
+    assert len(times) == 300 and times[0] == -10 and times[-1] == 0
+    assert len(samples) == 1001 and view.metrics[1].get_text() == "10.00°"
+    assert view.metrics[-2].get_text() == "100.00 Hz"
+    assert view.metrics[-1].get_text() == "4"
