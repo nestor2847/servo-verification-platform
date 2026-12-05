@@ -328,7 +328,7 @@ def test_live_compare_does_not_use_gui_to_collect(tmp_path, monkeypatch):
     def show(samples, *, tick, progress, **kwargs):
         assert threading.current_thread() is threading.main_thread()
         assert reached.wait(2)
-        assert progress() == "uncalibrated | Target 10° | Repeat 1/2"
+        assert progress() == "autotest：uncalibrated 第 1/2 次 目標 10°"
         release.set()
         deadline = time.monotonic() + 3
         while tick() and time.monotonic() < deadline:
@@ -338,7 +338,7 @@ def test_live_compare_does_not_use_gui_to_collect(tmp_path, monkeypatch):
     monkeypatch.setattr(v8, "collect_pitch", collect)
     monkeypatch.setattr(v8, "display", show)
     assert v8.run(args, lambda port, baud: device, label="模擬")
-    assert progress_seen == [f"{mode} | Target 10° | Repeat {repeat}/2"
+    assert progress_seen == [f"autotest：{mode} 第 {repeat}/2 次 目標 10°"
                              for mode in ("uncalibrated", "calibrated") for repeat in (1, 2)]
     assert device.closed
 

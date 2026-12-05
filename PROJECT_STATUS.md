@@ -105,3 +105,10 @@ arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware
 - Windows 專案 .venv 執行 `python -B -m pytest -q`，pytest 9.2.0、Matplotlib Agg，33 項通過。涵蓋 DTR／RTS 設定順序、STATUS／HOME／ZERO 握手、樣本標準差、關埠時佇列尾端資料，以及即時圖表與取樣分離。
 - 以 FakeDevice 和 TkAgg 執行 `autotest --compare --live`，單一目標兩組各兩次，4/4 穩定、PASS。GUI 完成 55 次重繪後自動關閉。報告與 CSV 均為 1,714 筆有效資料，零掉包。以上為模擬。
 - 待實測 Windows COM 埠的控制線行為、連線前兩種校正狀態、回 HOME 後關埠是否仍會抽動或卡住，以及開啟即時圖表時的串流品質與穩定判定。
+
+
+### V8 3D 即時畫面（2026-12-05，Perth）
+
+- Windows 專案 .venv 執行 `python -B -m pytest -q`，pytest 9.2.0、Matplotlib Agg，共 43 項通過。驗證姿態方向、模型重疊與色彩、視角保留、背景重繪及不同速度的回放時間軸。
+- TkAgg 與 FakeDevice 模擬測試，monitor 為 12.80 Hz、autotest --compare --live 為 12.90 Hz，兩次均為 100 Hz 資料取樣及 0 掉包。autotest 4/4 次穩定、PASS。截圖存於本機忽略的 logs。
+- 以 100 倍速驗證 21:41:33 compare 的 raw.csv 能播放至結尾，共 15,090 筆。尚待用原速與真實動作比對，以及確認實機的 Pitch、Yaw、長時間傳輸與滑鼠旋轉。

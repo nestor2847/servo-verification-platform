@@ -6,6 +6,7 @@ import queue
 import statistics
 import threading
 import time
+from bisect import bisect_left
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
@@ -488,7 +489,7 @@ def autotest(session, args):
     for mode in modes:
         for target in args.targets:
             for repeat in range(1, args.repeats + 1):
-                session.progress = f"{mode} | Target {target:g}° | Repeat {repeat}/{args.repeats}"
+                session.progress = f"autotest：{mode} 第 {repeat}/{args.repeats} 次 目標 {target:g}°"
                 rows.append(collect_pitch(session, target, repeat, mode))
     return rows
 
@@ -568,77 +569,73 @@ def report_yawtest(session, args, status, measurement):
     finish_report(session, lines, failures)
     return not failures
 
-def display(samples, *, live=False, replay=False, tick=None, hardware=False, progress=None):
+def display(samples, *, live=False, replay=False, tick=None, hardware=False, progress=None,
+            quality=None, speed=1.0):
     import matplotlib.pyplot as plt
-    from matplotlib.animation import FuncAnimation
-    from matplotlib.font_manager import fontManager
+    from uav_liveview_v8 import HISTORY_SECONDS, UPDATE_MS, LiveView, ReplayTimeline
 
-    fig, (pitch_axis, roll_axis) = plt.subplots(2, 1, sharex=True)
-    if live:
-        title = "V8 | HARDWARE（實測）" if hardware else "V8 | SIMULATION（模擬）"
+    if replay:
+        title = "V8 | REPLAY（回放）"
+        timeline = ReplayTimeline(samples, speed)
+        quality = Quality()
     else:
-        title = "V8 | REPLAY（來源請見原始紀錄）" if replay else "V8"
-    fonts = {font.name for font in fontManager.ttflist}
-    cjk = next((name for name in ("Microsoft JhengHei", "Noto Sans CJK TC", "PingFang TC")
-                if name in fonts), None)
-    fig.suptitle(title, fontfamily=cjk)
-    target, = pitch_axis.plot([], [], label="Target Pitch")
-    pitch, = pitch_axis.plot([], [], label="Measured Pitch")
-    roll, = roll_axis.plot([], [], label="Roll")
-    for axis, label in ((pitch_axis, "Pitch (deg)"), (roll_axis, "Roll (deg)")):
-        axis.set_ylabel(label)
-        axis.grid(True, alpha=0.3)
-        axis.legend()
-    roll_axis.set_xlabel("PC elapsed time (s)")
+        title = "V8 | HARDWARE（實測）" if hardware else "V8 | SIMULATION（模擬）"
+        timeline = None
+        quality = quality if quality is not None else Quality()
+    figure = plt.figure(figsize=(13, 7.5))
+    canvas = figure.canvas
+    view = LiveView(figure, title, blit=True)
+    consumed = 0
+    errors = []
 
-    def redraw(_frame=None):
+    def redraw():
+        nonlocal consumed
+        # Tk 匯出圖片或銷毀視窗時可能暫時換掉畫布，此時略過重繪。
+        if figure.canvas is not canvas or canvas.is_saving():
+            return
+        frame_started = time.monotonic()
         if tick:
             try:
                 if tick() is False:
-                    plt.close(fig)
+                    plt.close(figure)
                     return
             except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
-                error.append(exc)
-                plt.close(fig)
+                errors.append(exc)
+                plt.close(figure)
                 return
-        if progress is not None:
-            pitch_axis.set_title(progress())
-        if live and samples:
-            end = samples[-1].pc_time
-            limit = max(0, end - 10)
-            recent = []
-            for index in range(len(samples) - 1, -1, -1):
-                sample = samples[index]
-                if sample.pc_time < limit:
-                    break
-                recent.append(sample)
-            visible = recent[::-1]
+        end = len(samples)
+        subtitle = progress() if progress is not None else "monitor"
+        if timeline is not None:
+            end = timeline.visible_count()
+            subtitle = f"replay ×{speed:g}" + (" | End" if end == len(samples) else "")
+            # 快速回放可以略過中間的繪圖，但資料品質仍按順序納入每一筆。
+            for index in range(consumed, end):
+                quality.add(samples[index])
+            consumed = end
+        if end:
+            limit = samples[end - 1].pc_time - HISTORY_SECONDS
+            start = bisect_left(samples, limit, hi=end, key=lambda s: s.pc_time)
+            visible = samples[start:end]
         else:
-            visible = samples
-        times = [s.pc_time for s in visible]
-        for line, field in ((target, "cmdP"), (pitch, "pitch"), (roll, "roll")):
-            line.set_data(times, [getattr(s, field) for s in visible])
-        for axis in (pitch_axis, roll_axis):
-            axis.relim()
-            axis.autoscale_view(scalex=not live)
-        if live:
-            end = samples[-1].pc_time if samples else 0
-            pitch_axis.set_xlim(max(0, end - 10), max(10, end))
+            visible = []
+        mean_ms = quality.mean_ms
+        view.update(visible, subtitle, rate=1000 / mean_ms if mean_ms else 0.0, dropped=quality.dropped)
+        view.render()
+        draw_ms = (time.monotonic() - frame_started) * 1000
+        timer.interval = max(1, round(UPDATE_MS - draw_ms))
 
-    animation = None
-    error = []
+    timer = canvas.new_timer(interval=UPDATE_MS)
+    timer.add_callback(redraw)
+    canvas.mpl_connect("close_event", lambda _event: timer.stop())
+    timer.start()
     try:
-        if live:
-            animation = FuncAnimation(fig, redraw, interval=67, cache_frame_data=False)
-        else:
-            redraw()
         plt.show()
-        if error:
-            raise error[0]
+        if errors:
+            raise errors[0]
     finally:
-        if animation is not None and animation.event_source is not None:
-            animation.event_source.stop()
-        plt.close(fig)
+        timer.stop()
+        plt.close(figure)
+        print(f"畫面更新率 {view.frame_rate:.2f} Hz（{view.frame_count} 幀）")
 
 
 def live_autotest(session, args):
@@ -650,7 +647,8 @@ def live_autotest(session, args):
         measurement = worker.submit(autotest, session, args)
         try:
             display(session.samples, live=True, hardware=session.label == "實測",
-                    tick=lambda: not measurement.done(), progress=lambda: session.progress)
+                    tick=lambda: not measurement.done(), progress=lambda: session.progress,
+                    quality=session.quality)
         finally:
             if not measurement.done():
                 session.cancelled.set()
@@ -699,14 +697,15 @@ def monitor(session):
     worker = threading.Thread(target=dispatch, daemon=True)
     worker.start()
     try:
-        display(session.samples, live=True, tick=gui_service, hardware=session.label == "實測")
+        display(session.samples, live=True, tick=gui_service, hardware=session.label == "實測",
+                quality=session.quality)
     finally:
         halt.set()
         worker.join()
     return True
 
 
-def replay(path, output_root):
+def replay(path, output_root, speed=1.0):
     quality = Quality()
     samples = []
     with path.open(encoding="utf-8-sig", newline="") as stream:
@@ -717,7 +716,7 @@ def replay(path, output_root):
             quality.total_lines += 1
             try:
                 stamp = float(row["pc_time"])
-                if None in row or not math.isfinite(stamp):
+                if None in row or not math.isfinite(stamp) or (samples and stamp < samples[-1].pc_time):
                     raise ValueError("invalid timestamp or row")
                 sample = parse_line("$D," + ",".join(row[key] for key in FIELDS), stamp)
             except (TypeError, ValueError):
@@ -735,7 +734,7 @@ def replay(path, output_root):
         writer.writerows((s.pc_time, *(getattr(s, field) for field in FIELDS)) for s in samples)
     with (output / "events.csv").open("x", encoding="utf-8", newline="") as stream:
         csv.writer(stream).writerow(("pc_time", "event", "text"))
-    display(samples, replay=True)
+    display(samples, replay=True, speed=speed)
     return True
 
 
@@ -748,6 +747,7 @@ def parse_args(argv=None):
         command.add_argument("--out", type=Path, default=Path("logs"))
         if name == "replay":
             command.add_argument("csv", type=Path)
+            command.add_argument("--speed", type=float, default=1.0)
         else:
             command.add_argument("--port", required=True)
         if name in ("autotest", "yawtest"):
@@ -760,6 +760,8 @@ def parse_args(argv=None):
             command.add_argument("--max-mean-error", type=float, default=3.0)
             command.add_argument("--max-std", type=float, default=1.0)
     args = parser.parse_args(argv)
+    if args.mode == "replay" and not (math.isfinite(args.speed) and args.speed > 0):
+        parser.error("--speed 必須為有限正數")
     if args.baud <= 0:
         parser.error("--baud 必須為正整數")
     if args.mode in ("autotest", "yawtest") and not 0 <= args.max_drop_rate <= 100:
@@ -776,7 +778,7 @@ def parse_args(argv=None):
 
 def run(args, device_factory=SerialDevice, *, label="實測"):
     if args.mode == "replay":
-        return replay(args.csv, args.out)
+        return replay(args.csv, args.out, args.speed)
     output = run_directory(args.out, args.mode)
     if label == "實測":
         print("連線中，正在確認 ESP32 的零點校正狀態，請勿觸碰雲台")
