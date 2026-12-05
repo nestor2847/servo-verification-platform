@@ -52,3 +52,17 @@ MPLBACKEND=Agg python -m unittest discover -s tests -v
 2. 整合第二軸 PWM，驗證行程、零位及雙軸自動循環。
 3. 整合 MPU6050 的 I2C 讀取與校正，再評估姿態估算及互補濾波。
 4. 定義 UART 資料格式與錯誤處理，整合 Python 收集、回放與自動化驗證。
+
+## 韌體 V1 驗證（2026-12-05）
+
+以 Windows 上 Arduino IDE 內附的 Arduino CLI 1.6.0、Arduino-ESP32 core 3.3.12 編譯 ESP32 Dev Module。
+
+```powershell
+arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware
+```
+
+編譯成功。Flash 316,975 / 1,310,720 bytes（24%）；全域變數 RAM 23,880 / 327,680 bytes（7%）。
+
+正式版尚未燒錄。待驗證項目包括兩款 IMU 的初始化、斷線恢復、UART 吞吐與 100 Hz 實測、零點及濾波誤差、伺服行程、Yaw 的校正係數和三個方向符號。12/3～12/5 報告的實測結果來自測試程式。
+
+硬體驗證後，以同一環境及命令重新編譯，成功使用 Flash 316,987 bytes（24%）、全域變數 RAM 23,880 bytes（7%）。使用者已驗證 Pitch／Yaw 正負方向、陀螺儀量程調整、Pitch 校正及遲滯。實測細節見 [正式韌體 V1 硬體驗證](docs/TEST_REPORT_2026-12-05.md#正式韌體-v1-硬體驗證)。本次未重新燒錄或重測，其餘項目仍待驗證。
