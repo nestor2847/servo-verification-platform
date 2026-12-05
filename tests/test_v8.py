@@ -1,6 +1,8 @@
 """V8 的離線合約與完整模擬流程。"""
 import csv
 import math
+import threading
+import time
 from pathlib import Path
 
 import matplotlib
@@ -14,7 +16,7 @@ matplotlib.use("Agg")
 class FakeDevice:
     """以虛擬時鐘模擬 UART，讓測試不必在真實時間等待伺服。"""
 
-    def __init__(self, port="FAKE", baud=v8.BAUD, *, zero_message=True):
+    def __init__(self, port="FAKE", baud=v8.BAUD, *, zero_message=True, calibrated=True):
         self.clock = 0.0
         self.pending = [(0.15, "OK ZERO")] if zero_message else []
         self.next_sample = 0.01
@@ -22,6 +24,8 @@ class FakeDevice:
         self.cmd_p = self.cmd_y = self.actual_p = self.actual_y = 0.0
         self.stream = self.closed = False
         self.commands = []
+        self.calibrated = calibrated
+        self.zero_at = None
 
     def now(self):
         return self.clock
@@ -31,7 +35,14 @@ class FakeDevice:
         words = text.split()
         response = "OK " + text
         if text == "STATUS":
-            response = "OK STATUS P=0 Y=0 IMU=OK WHO_AM_I=0x70 ZERO=YES pitch0=0.00 gyroBias=0,0,0"
+            if self.zero_at is not None and self.clock >= self.zero_at:
+                self.calibrated = True
+            zero = "YES" if self.calibrated else "BUSY" if self.zero_at is not None else "NO"
+            response = f"OK STATUS P=0 Y=0 IMU=OK WHO_AM_I=0x70 ZERO={zero} pitch0=0.00 gyroBias=0,0,0"
+        elif text == "ZERO":
+            response = "OK ZERO START"
+            self.zero_at = self.clock + 3.0
+            self.pending.append((self.zero_at, "OK ZERO"))
         elif text == "STREAM ON":
             self.stream = True
             self.next_sample = self.clock + 0.01
@@ -48,6 +59,7 @@ class FakeDevice:
         else:
             response = "ERR UNKNOWN"
         self.pending.append((self.clock + 0.015, response))
+        self.pending.sort()
 
     def read(self, timeout):
         deadline = self.clock + timeout
@@ -128,10 +140,12 @@ def test_statistics_and_pass_thresholds():
     rows = [dict(mode="calibrated", target=10, measured=p, error=p - 10, settle_time_s=2)
             for p in (12, 14)]
     [stats] = v8.angle_statistics(rows)
-    assert (stats["mean_error"], stats["std"], stats["max_error"], stats["mean_settle"]) == (3, 1, 4, 2)
+    assert (stats["mean_error"], stats["max_error"], stats["mean_settle"]) == (3, 4, 2)
+    assert stats["std"] == pytest.approx(math.sqrt(2))
+    assert v8.angle_statistics(rows[:1])[0]["std"] is None
     quality = v8.Quality()
     quality.received, quality.dropped = 999, 1
-    assert not v8.failures_for([stats], quality, 3, 1, 0.001)
+    assert not v8.failures_for([stats], quality, 3, math.sqrt(2), 0.001)
     quality.dropped = 2
     assert len(v8.failures_for([stats], quality, 2.9, 0.9, 0.001)) == 3
     rows[1]["measured"] = None
@@ -140,7 +154,7 @@ def test_statistics_and_pass_thresholds():
 
 def test_status_fallback_and_bad_line(tmp_path):
     device = FakeDevice(zero_message=False)
-    device.pending.append((0.02, "$D,wrong"))
+    device.pending.append((0.002, "$D,wrong"))
     session = v8.Session(device, tmp_path, "模擬")
     try:
         session.wait_ready()
@@ -193,3 +207,157 @@ def test_replay_bad_row(tmp_path, monkeypatch):
     monkeypatch.setattr(v8, "display", lambda samples, **kwargs: frames.extend(samples))
     assert v8.replay(path, tmp_path / "out")
     assert len(frames) == 1 and frames[0].seq == 1
+
+
+def test_wait_ready_homes_and_waits_for_zero_completion(tmp_path):
+    class MovingDevice(FakeDevice):
+        def write(self, text):
+            if text == "ZERO" and self.clock < 0.1:
+                self.commands.append(text)
+                self.pending.append((self.clock + 0.015, "ERR ZERO not at HOME"))
+            else:
+                super().write(text)
+
+    device = MovingDevice(zero_message=False, calibrated=False)
+    session = v8.Session(device, tmp_path, "模擬")
+    try:
+        status = session.wait_ready()
+        assert "ZERO=YES" in status
+        assert device.commands[:3] == ["STATUS", "HOME", "ZERO"]
+        assert device.commands.count("HOME") == 1 and device.commands.count("ZERO") == 2
+        assert session.zero_completions == 1 and device.now() >= device.zero_at
+    finally:
+        session.close()
+
+
+def test_wait_ready_timeout_when_device_never_calibrates(tmp_path):
+    class BusyDevice(FakeDevice):
+        def write(self, text):
+            super().write(text)
+            if text == "STATUS":
+                when, response = self.pending[-1]
+                self.pending[-1] = when, response.replace("ZERO=YES", "ZERO=BUSY")
+
+    device = BusyDevice(zero_message=False)
+    session = v8.Session(device, tmp_path, "模擬")
+    try:
+        with pytest.raises(TimeoutError, match="ZERO=BUSY"):
+            session.wait_ready()
+        assert set(device.commands) == {"STATUS"}
+    finally:
+        session.close()
+
+
+def test_serial_sets_control_lines_before_open_and_close(monkeypatch):
+    import serial
+
+    records = []
+
+    class Port:
+        def __init__(self, **kwargs):
+            assert kwargs["port"] is None and kwargs["baudrate"] == v8.BAUD
+            self.dtr = self.rts = None
+
+        def __setattr__(self, name, value):
+            if name in {"dtr", "rts"}:
+                records.append((name, value))
+            super().__setattr__(name, value)
+
+        def open(self):
+            records.append(("open", self.port))
+
+        def readline(self, limit):
+            time.sleep(0.001)
+            return b""
+
+        def close(self):
+            records.append(("close", self.port))
+
+    monkeypatch.setattr(serial, "Serial", Port)
+    port = v8.SerialDevice("COM5", v8.BAUD)
+    port.close()
+    assert records[-6:] == [
+        ("dtr", False), ("rts", False), ("open", "COM5"),
+        ("dtr", False), ("rts", False), ("close", "COM5"),
+    ]
+
+
+def test_reports_and_console_include_data_queued_at_close(tmp_path, capsys):
+    class LateDevice(FakeDevice):
+        def close(self):
+            millis = round(self.clock * 1000)
+            self.pending.extend([
+                (self.clock, "$D,bad"),
+                (self.clock, f"$D,{self.seq},{millis},0,0,0,0,0,0,0,0,0,0"),
+            ])
+            super().close()
+
+    device = LateDevice(zero_message=False)
+    args = v8.parse_args(["autotest", "--port", "FAKE", "--targets", "10",
+                         "--repeats", "2", "--out", str(tmp_path)])
+    assert v8.run(args, lambda port, baud: device, label="模擬")
+    [out] = tmp_path.iterdir()
+    with (out / "raw.csv").open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    report = (out / "report.md").read_text(encoding="utf-8")
+    summary = next(line.removeprefix("- 資料品質：") for line in report.splitlines()
+                   if line.startswith("- 資料品質："))
+    assert f"有效資料 {len(rows)}" in summary
+    assert summary in capsys.readouterr().out
+    assert "bad_lines 1" in summary and int(rows[-1]["seq"]) == device.seq
+    assert "樣本標準差 (°)" in report
+
+
+def test_live_compare_does_not_use_gui_to_collect(tmp_path, monkeypatch):
+    device = FakeDevice(zero_message=False)
+    args = v8.parse_args(["autotest", "--compare", "--live", "--port", "FAKE",
+                         "--targets", "10", "--repeats", "2", "--out", str(tmp_path)])
+    reached = threading.Event()
+    release = threading.Event()
+    progress_seen = []
+    original_collect = v8.collect_pitch
+
+    def collect(session, target, repeat, mode):
+        progress_seen.append(session.progress)
+        if not reached.is_set():
+            reached.set()
+            assert release.wait(2)
+        assert threading.current_thread() is not threading.main_thread()
+        return original_collect(session, target, repeat, mode)
+
+    def show(samples, *, tick, progress, **kwargs):
+        assert threading.current_thread() is threading.main_thread()
+        assert reached.wait(2)
+        assert progress() == "uncalibrated | Target 10° | Repeat 1/2"
+        release.set()
+        deadline = time.monotonic() + 3
+        while tick() and time.monotonic() < deadline:
+            time.sleep(0.002)
+        assert tick() is False
+
+    monkeypatch.setattr(v8, "collect_pitch", collect)
+    monkeypatch.setattr(v8, "display", show)
+    assert v8.run(args, lambda port, baud: device, label="模擬")
+    assert progress_seen == [f"{mode} | Target 10° | Repeat {repeat}/2"
+                             for mode in ("uncalibrated", "calibrated") for repeat in (1, 2)]
+    assert device.closed
+
+
+def test_closing_live_window_still_cleans_up(tmp_path, monkeypatch):
+    device = FakeDevice(zero_message=False)
+    args = v8.parse_args(["autotest", "--live", "--port", "FAKE", "--out", str(tmp_path)])
+    reached = threading.Event()
+
+    def collect(session, *args):
+        reached.set()
+        assert session.cancelled.wait(2)
+        session.receive(0)
+
+    def close_window(*args, **kwargs):
+        assert reached.wait(2)
+
+    monkeypatch.setattr(v8, "collect_pitch", collect)
+    monkeypatch.setattr(v8, "display", close_window)
+    with pytest.raises(KeyboardInterrupt):
+        v8.run(args, lambda port, baud: device, label="模擬")
+    assert device.closed and device.commands[-2:] == ["STREAM OFF", "HOME"]

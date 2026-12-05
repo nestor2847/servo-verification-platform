@@ -100,7 +100,11 @@ class SerialDevice:
     def __init__(self, port, baud):
         import serial
 
-        self.serial = serial.Serial(port, baud, timeout=0.1, write_timeout=0.5)
+        # 先設定控制線，再開埠，避免 pyserial 以預設高狀態開啟。
+        self.serial = serial.Serial(port=None, baudrate=baud, timeout=0.1, write_timeout=0.5)
+        self.serial.dtr = self.serial.rts = False
+        self.serial.port = port
+        self.serial.open()
         self.inbox = queue.Queue()
         self.stopping = threading.Event()
         self.reader = threading.Thread(target=self._read, daemon=True)
@@ -143,8 +147,16 @@ class SerialDevice:
 
     def close(self):
         self.stopping.set()
-        self.serial.close()
-        self.reader.join(timeout=1)
+        try:
+            self.serial.dtr = False
+        finally:
+            try:
+                self.serial.rts = False
+            finally:
+                try:
+                    self.serial.close()
+                finally:
+                    self.reader.join()
 
 
 class Session:
@@ -154,6 +166,9 @@ class Session:
         self.label = label
         self.samples = []
         self.quality = Quality()
+        self.cancelled = threading.Event()
+        self.progress = ""
+        self.zero_completions = 0
         self.start = datetime.now().astimezone()
         self.origin = device.now()
         self.raw_file = (output / "raw.csv").open("x", encoding="utf-8", newline="")
@@ -167,9 +182,12 @@ class Session:
         return self.device.now() - self.origin
 
     def receive(self, timeout):
+        if self.cancelled.is_set():
+            raise KeyboardInterrupt
         item = self.device.read(timeout)
-        if item is None:
-            return None
+        return self.record(item) if item is not None else None
+
+    def record(self, item):
         timestamp, line = item
         stamp = timestamp - self.origin
         self.quality.total_lines += 1
@@ -183,6 +201,8 @@ class Session:
             self.raw.writerow((value.pc_time, *(getattr(value, key) for key in FIELDS)))
             self.quality.add(value)
         elif isinstance(value, str):
+            if value == "OK ZERO":
+                self.zero_completions += 1
             self.events.writerow((stamp, "response", value))
             self.events_file.flush()
         return value
@@ -192,15 +212,38 @@ class Session:
             yield self.receive(min(0.10, deadline - self.now()))
 
     def wait_ready(self):
-        for value in self.until(self.now() + 10):
-            if value == "OK ZERO":
-                return
-        try:
-            status = self.send_command("STATUS")
-        except TimeoutError as exc:
-            raise TimeoutError("ESP32 在 10 秒內未完成零點校正，且 STATUS 無回應。") from exc
-        if not (status.startswith("OK STATUS") and "ZERO=YES" in status.split()):
-            raise RuntimeError(f"ESP32 未完成零點校正：{status}")
+        deadline = self.now() + 10
+        status = "尚無 STATUS 回應"
+        homed = False
+        zero_started = False
+        while self.now() < deadline:
+            try:
+                status = self.send_command("STATUS", timeout=min(0.5, deadline - self.now()))
+            except TimeoutError:
+                continue
+            if status.startswith("OK STATUS"):
+                fields = status.split()
+                if "ZERO=YES" in fields and not zero_started:
+                    return status
+                if "ZERO=NO" in fields and not zero_started:
+                    if not homed:
+                        self.require("HOME")
+                        homed = True
+                    before = self.zero_completions
+                    response = self.send_command("ZERO")
+                    if response == "OK ZERO START":
+                        zero_started = True
+                        # START 後的 OK ZERO 可能和下一筆 STATUS 一起抵達。
+                        for _ in self.until(deadline):
+                            if self.zero_completions > before:
+                                return self.require("STATUS")
+                        break
+                    if response not in ("ERR ZERO not at HOME", "ERR ZERO busy"):
+                        raise RuntimeError(f"ESP32 零點校正失敗：{response}")
+            # 開機可能已在自動校正；等待完成後再查詢，不重複發 ZERO。
+            for _ in self.until(min(deadline, self.now() + 0.15)):
+                pass
+        raise TimeoutError(f"ESP32 未在期限內完成零點校正：{status}")
 
     def send_command(self, text, timeout=2.0):
         text = " ".join(text.upper().split())
@@ -237,18 +280,28 @@ class Session:
         return response
 
     def close(self):
+        self.cancelled.clear()
         try:
             for text in ("STREAM OFF", "HOME"):
                 try:
-                    self.send_command(text, timeout=0.75)
-                except (OSError, TimeoutError, ValueError) as exc:
+                    self.require(text)
+                except (OSError, TimeoutError, RuntimeError, ValueError) as exc:
                     print(f"清理指令 {text} 未確認：{exc}")
+            # 留一個讀取逾時讓尾端資料進入佇列；關埠並結束讀取執行緒後再清空。
+            for _ in self.until(self.now() + 0.15):
+                pass
+        except (OSError, ValueError) as exc:
+            print(f"序列埠清理時讀取失敗：{exc}")
         finally:
             try:
                 self.device.close()
             finally:
-                self.raw_file.close()
-                self.events_file.close()
+                try:
+                    while (item := self.device.read(0)) is not None:
+                        self.record(item)
+                finally:
+                    self.raw_file.close()
+                    self.events_file.close()
 
 
 def run_directory(root, mode):
@@ -340,7 +393,7 @@ def angle_statistics(rows):
         errors = [row["error"] for row in valid]
         result.append(dict(mode=mode, target=target, count=len(valid), expected=len(group),
                            mean_error=statistics.fmean(errors) if errors else None,
-                           std=statistics.pstdev(row["measured"] for row in valid) if valid else None,
+                           std=statistics.stdev(row["measured"] for row in valid) if len(valid) > 1 else None,
                            max_error=max(map(abs, errors), default=None),
                            mean_settle=statistics.fmean(row["settle_time_s"] for row in valid) if valid else None))
     return result
@@ -358,7 +411,7 @@ def failures_for(stats, quality, max_error, max_std, max_drop):
         if row["mode"] == "calibrated" and row["mean_error"] is not None:
             if abs(row["mean_error"]) > max_error:
                 failures.append(f"{name}：平均誤差超過 {max_error:g}°")
-            if row["std"] > max_std:
+            if row["std"] is not None and row["std"] > max_std:
                 failures.append(f"{name}：標準差超過 {max_std:g}°")
     if quality.drop_rate > max_drop:
         failures.append(f"掉包率超過 {max_drop:.3%}")
@@ -429,20 +482,26 @@ def plot_test(samples, output, label, compare_rows=None, *, yaw=False):
         plt.close(fig)
 
 
-def autotest(session, args, status):
+def autotest(session, args):
     rows = []
     modes = ("uncalibrated", "calibrated") if args.compare else ("calibrated",)
     for mode in modes:
         for target in args.targets:
             for repeat in range(1, args.repeats + 1):
+                session.progress = f"{mode} | Target {target:g}° | Repeat {repeat}/{args.repeats}"
                 rows.append(collect_pitch(session, target, repeat, mode))
+    return rows
+
+
+def report_autotest(session, args, status, rows):
     stats = angle_statistics(rows)
     failures = failures_for(stats, session.quality, args.max_mean_error, args.max_std, args.max_drop_rate / 100)
     write_results(session.output, RESULT_FIELDS, rows)
     lines = report_header(session, "Pitch 自動測試", status, failures)
-    lines.extend([f"- 門檻：平均誤差絕對值 ≤ {args.max_mean_error:g}°、母體標準差 ≤ {args.max_std:g}°、"
-                  f"每次 3 秒內穩定、掉包率 ≤ {args.max_drop_rate:g}%。", "",
-                  "| 模式 | 目標 (°) | 有效／預期 | 平均誤差 (°) | 母體標準差 (°) | 最大絕對誤差 (°) | 平均穩定時間 (s) |",
+    lines.extend([f"- 門檻：平均誤差絕對值 ≤ {args.max_mean_error:g}°、樣本標準差 ≤ {args.max_std:g}°、"
+                  f"每次 3 秒內穩定、掉包率 ≤ {args.max_drop_rate:g}%。",
+                  "- 樣本標準差使用 ddof=1；有效量測少於兩筆時顯示 —，不套用該項門檻。", "",
+                  "| 模式 | 目標 (°) | 有效／預期 | 平均誤差 (°) | 樣本標準差 (°) | 最大絕對誤差 (°) | 平均穩定時間 (s) |",
                   "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"])
     for row in stats:
         lines.append(f"| {row['mode']} | {row['target']:g} | {row['count']}/{row['expected']} | "
@@ -457,7 +516,7 @@ def autotest(session, args, status):
             after = by_key["calibrated", target]["mean_error"]
             lines.append(f"| {target:g} | {fmt(before)} | {fmt(after)} |")
         maxima = [max((r["max_error"] for r in stats if r["mode"] == mode and r["max_error"] is not None),
-                      default=None) for mode in modes]
+                      default=None) for mode in ("uncalibrated", "calibrated")]
         improvement = maxima[0] - maxima[1] if None not in maxima else None
         lines.extend(["", f"最大絕對誤差由 {fmt(maxima[0])}° 到 {fmt(maxima[1])}°，減少 {fmt(improvement)}°。",
                       "PASS／FAIL 的誤差與標準差門檻套用於已校正組，兩組都必須穩定且資料完整。"])
@@ -467,7 +526,7 @@ def autotest(session, args, status):
     return not failures
 
 
-def yawtest(session, args, status):
+def yawtest(session):
     rows = []
     failures = []
     for command, sign in (("ANGLE Y 20", 1), ("HOME", -1), ("ANGLE Y -20", -1), ("HOME", 1)):
@@ -490,6 +549,11 @@ def yawtest(session, args, status):
                          reaction_time_s=reaction, integrated_deg=integral if len(samples) > 1 else None))
         if not direction_ok:
             failures.append(f"{command}：未偵測到轉動或方向不符（預期符號 {sign:+d}）")
+    return rows, failures
+
+
+def report_yawtest(session, args, status, measurement):
+    rows, failures = measurement
     if session.quality.drop_rate > args.max_drop_rate / 100 or session.quality.discontinuities:
         failures.append("串流掉包率超標或序列中斷")
     write_results(session.output, tuple(rows[0]), rows)
@@ -504,7 +568,7 @@ def yawtest(session, args, status):
     finish_report(session, lines, failures)
     return not failures
 
-def display(samples, *, live=False, replay=False, tick=None, hardware=False):
+def display(samples, *, live=False, replay=False, tick=None, hardware=False, progress=None):
     import matplotlib.pyplot as plt
     from matplotlib.animation import FuncAnimation
     from matplotlib.font_manager import fontManager
@@ -530,11 +594,15 @@ def display(samples, *, live=False, replay=False, tick=None, hardware=False):
     def redraw(_frame=None):
         if tick:
             try:
-                tick()
+                if tick() is False:
+                    plt.close(fig)
+                    return
             except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
                 error.append(exc)
                 plt.close(fig)
                 return
+        if progress is not None:
+            pitch_axis.set_title(progress())
         if live and samples:
             end = samples[-1].pc_time
             limit = max(0, end - 10)
@@ -571,6 +639,22 @@ def display(samples, *, live=False, replay=False, tick=None, hardware=False):
         if animation is not None and animation.event_source is not None:
             animation.event_source.stop()
         plt.close(fig)
+
+
+def live_autotest(session, args):
+    from concurrent.futures import ThreadPoolExecutor
+
+    # GUI 在主執行緒只讀取最新進度與樣本。測試執行緒獨佔 Session，
+    # 以裝置時戳與單調時鐘判定穩定，不依賴重繪或視窗是否有回應。
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        measurement = worker.submit(autotest, session, args)
+        try:
+            display(session.samples, live=True, hardware=session.label == "實測",
+                    tick=lambda: not measurement.done(), progress=lambda: session.progress)
+        finally:
+            if not measurement.done():
+                session.cancelled.set()
+        return measurement.result()
 
 
 def monitor(session):
@@ -672,6 +756,7 @@ def parse_args(argv=None):
             command.add_argument("--targets", type=float, nargs="+", default=[-20, -10, 0, 10, 20])
             command.add_argument("--repeats", type=int, default=3)
             command.add_argument("--compare", action="store_true")
+            command.add_argument("--live", action="store_true", help="測試時顯示即時 Pitch 曲線")
             command.add_argument("--max-mean-error", type=float, default=3.0)
             command.add_argument("--max-std", type=float, default=1.0)
     args = parser.parse_args(argv)
@@ -694,7 +779,7 @@ def run(args, device_factory=SerialDevice, *, label="實測"):
         return replay(args.csv, args.out)
     output = run_directory(args.out, args.mode)
     if label == "實測":
-        print("連線中，ESP32 重開機並校正，請勿觸碰雲台")
+        print("連線中，正在確認 ESP32 的零點校正狀態，請勿觸碰雲台")
     device = device_factory(args.port, args.baud)
     try:
         session = Session(device, output, label)
@@ -702,17 +787,22 @@ def run(args, device_factory=SerialDevice, *, label="實測"):
         device.close()
         raise
     try:
-        session.wait_ready()
-        status = session.require("STATUS")
+        status = session.wait_ready()
         session.require("STREAM ON")
         if args.mode == "monitor":
             return monitor(session)
         if args.mode == "autotest":
-            return autotest(session, args, status)
-        return yawtest(session, args, status)
+            measurement = live_autotest(session, args) if args.live else autotest(session, args)
+        else:
+            measurement = yawtest(session)
     finally:
         session.close()
         print(session.quality.summary())
+
+    # CSV 和序列埠都已關閉，報告與終端機讀取同一份最終統計。
+    if args.mode == "autotest":
+        return report_autotest(session, args, status, measurement)
+    return report_yawtest(session, args, status, measurement)
 
 
 def main(argv=None):

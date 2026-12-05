@@ -98,3 +98,10 @@ arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware
 在 Windows 的專案 `.venv` 執行 `python -B -m pytest -q`，pytest 9.2.0、Matplotlib Agg，27 項通過（含 V6／V7）。另以 FakeDevice、5 個目標、每組 3 次執行兩組 Pitch 校正比較，30/30 次穩定，PASS，掉包及壞資料行皆為 0，有效取樣率 100 Hz。以上為模擬。
 
 待硬體驗證：COM 埠重開機／校正握手、持續 UART 吞吐與掉包、GUI／終端指令及關閉清理、Pitch 固定方向與穩定門檻、Yaw `YAW_GYRO_SIGN` 與反應時間。FakeDevice 未連接 ESP32。
+
+
+### V8 即時圖表與序列埠修正（2026-12-05，Perth）
+
+- Windows 專案 .venv 執行 `python -B -m pytest -q`，pytest 9.2.0、Matplotlib Agg，33 項通過。涵蓋 DTR／RTS 設定順序、STATUS／HOME／ZERO 握手、樣本標準差、關埠時佇列尾端資料，以及即時圖表與取樣分離。
+- 以 FakeDevice 和 TkAgg 執行 `autotest --compare --live`，單一目標兩組各兩次，4/4 穩定、PASS。GUI 完成 55 次重繪後自動關閉。報告與 CSV 均為 1,714 筆有效資料，零掉包。以上為模擬。
+- 待實測 Windows COM 埠的控制線行為、連線前兩種校正狀態、回 HOME 後關埠是否仍會抽動或卡住，以及開啟即時圖表時的串流品質與穩定判定。
