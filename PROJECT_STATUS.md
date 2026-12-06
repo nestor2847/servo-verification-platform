@@ -141,3 +141,10 @@ arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware
 - 使用者實機觀察到 TRACK 連續追蹤卡頓。TRACK 改為保留浮點命令及微秒脈寬，到 16-bit duty 才量化，標稱解析度約 0.029°／duty。ANGLE／RAW 沿用原整數路徑。
 - 專案 .venv 使用 Matplotlib Agg 執行 `python -B -m pytest -q`，63 項通過。ESP32 Dev Module 使用 Arduino-ESP32 core 3.3.12 執行 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware` 成功。Flash 317,803 bytes（24%），全域 RAM 23,880 bytes（7%）。編譯檢查兩軸 duty 細分、500～2400 µs 脈寬限制和既有 HOME duty。
 - 本次未燒錄。改版後的劇本平順度和實際機構解析度仍待實機驗證。
+
+
+### 飛行實測與 TRACK 間隙補償
+
+- 已封存四組飛行劇本與一組 yawtest。使用者觀察抬頭少約 8～10°，舵盤螺絲鎖緊後一度堵轉過熱，調整後恢復。Yaw 功能測試 PASS、反應皆為 32 ms。詳見 [飛行實測報告](docs/TEST_REPORT_2026-12-06_FLIGHT.md)。
+- TRACK 限抬頭方向補償，預設 8°；可用 BACKLASH 調至 0～15°。cmdP 仍記錄原始目標。Yaw 暫用 0.48°／命令度，待外部量具驗證。
+- Windows 專案 .venv 使用 Matplotlib Agg 執行 `python -B -m pytest -q`，65 項通過。ESP32 Dev Module 以既有 Arduino-ESP32 core 3.3.12 編譯成功，Flash 318,147 bytes（24%）、全域 RAM 23,880 bytes（7%）。新版未燒錄，待實測機構行程、補償效果與 Yaw 回正。

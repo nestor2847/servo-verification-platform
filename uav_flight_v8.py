@@ -11,6 +11,7 @@ import numpy as np
 TRACK_HZ = 25
 PITCH_LIMITS = (-40, 30)
 YAW_LIMITS = (-40, 40)
+CONTROL_KEYS = ("w", "s", "a", "d", "h", "r", " ", "escape")
 KEY_HELP = "W 前進／放開回正｜S 煞車｜A/D 左右轉｜H 懸停｜R 重設｜Space 停止｜Esc 結束"
 
 
@@ -127,7 +128,7 @@ class KeyboardFlight:
                 self.pitch.set(now, ((1, 0),))
                 self.label = "放開 W，回正"
             return None
-        if key in self.pressed or key not in ("w", "s", "a", "d", "h", "r", " ", "escape"):
+        if key in self.pressed or key not in CONTROL_KEYS:
             return None
         self.pressed.add(key)
         if key == "escape":
@@ -170,7 +171,7 @@ def run_motion(session, scenario, keys):
     keyboard = KeyboardFlight()
     start = session.now()
     schedule = TrackSchedule(start)
-    transitions = []
+    key_events = []
     while True:
         for _ in range(64):
             try:
@@ -179,20 +180,20 @@ def run_motion(session, scenario, keys):
                 break
             if scenario:
                 if pressed and key in ("escape", " "):
-                    return start, session.now(), transitions, False
+                    return start, session.now(), key_events, False
                 continue
-            action = keyboard.key(key, pressed, session.now())
+            when = session.now()
+            if pressed and key in CONTROL_KEYS and key not in keyboard.pressed:
+                key_events.append((when - start, key))
+            action = keyboard.key(key, pressed, when)
             if action == "exit":
-                return start, session.now(), transitions, True
+                return start, session.now(), key_events, True
             if action == "home":
                 session.require("HOME")
-                transitions.append((session.now() - start, keyboard.label))
         now = session.now()
         elapsed = now - start
         if schedule.due(now):
             pitch, yaw, label = scenario.at(elapsed) if scenario else keyboard.at(now)
-            if not transitions or transitions[-1][1] != label:
-                transitions.append((elapsed, label))
             session.progress = f"{scenario.name if scenario else '鍵盤控制'}｜{label}"
             if scenario or keyboard.active:
                 session.send_track(pitch, yaw)
@@ -200,7 +201,7 @@ def run_motion(session, scenario, keys):
                 # 保留末端命令到下一個時槽，讓接收端取得最後一筆姿態。
                 for value in session.until(schedule.deadline):
                     check_flight_response(value)
-                return start, session.now(), transitions, True
+                return start, session.now(), key_events, True
         check_flight_response(session.receive(min(0.04, max(0, schedule.deadline - session.now()))))
 
 
@@ -236,10 +237,21 @@ def estimate_delay(time_s, target, measured):
     return best * 10 if correlations[best] >= 0.2 else None
 
 
+def mark_key_presses(axis, key_events):
+    # 離散事件只標按鍵時刻，不用分段底色遮住曲線。
+    times, keys = zip(*key_events)
+    transform = axis.get_xaxis_transform()
+    axis.plot(times, [0.94] * len(times), "v", markersize=4, color="0.3",
+              transform=transform, label="Key press")
+    for stamp, key in zip(times, keys):
+        label = {" ": "Space", "escape": "Esc"}.get(key, key.upper())
+        axis.text(stamp, 0.88, label, transform=transform, ha="center", va="top", fontsize=7)
+
+
 def report_flight(session, scenario, measurement, status):
     import matplotlib.pyplot as plt
 
-    start, end, transitions, completed = measurement
+    start, end, key_events, completed = measurement
     samples = [s for s in session.samples if start <= s.pc_time <= end]
     if not samples:
         raise RuntimeError("飛行期間沒有收到有效姿態資料")
@@ -253,8 +265,8 @@ def report_flight(session, scenario, measurement, status):
     if np.all(np.diff(device_time) > 0) and not session.quality.discontinuities:
         delay = estimate_delay(device_time, target, measured)
     delay_text = f"{delay} ms" if delay is not None else "無法可靠估計"
-    # 劇本用規格時間分段，互動模式以接受動作時刻標示背景。
-    segments = ([(frame.t, frame.label) for frame in scenario.frames[:-1]] if scenario else transitions)
+    # 只有劇本按規格時間分段。互動模式另外記錄鍵盤事件。
+    segments = ([(frame.t, frame.label) for frame in scenario.frames[:-1]] if scenario else [])
     boundaries = [t for t, _ in segments]
     by_label = defaultdict(list)
     for stamp, error in zip(pc_time, errors):
@@ -263,8 +275,11 @@ def report_flight(session, scenario, measurement, status):
             by_label[segments[index][1]].append(error)
     label = scenario.name if scenario else "鍵盤控制"
     safe_label = label.replace("|", "／").replace("\n", " ")
+    backlash = next((field.removeprefix("BACKLASH=") + "°" for field in status.split()
+                     if field.startswith("BACKLASH=")), "韌體未回報")
     report = [f"# V8 飛行追蹤｜{session.label}", "",
-              "動態追蹤，未使用單向趨近，誤差包含約 2° 遲滯，與 autotest 定點精度不可直接比較。",
+              f"- 開始時 TRACK Pitch 補償設定：{backlash}", "",
+              "動態追蹤，未使用單向趨近，誤差包含機構間隙、遲滯與動態延遲，與 autotest 定點精度不可直接比較。",
               "", f"- 模式：{safe_label}", f"- 開始時間：{session.start.isoformat()}",
               f"- 執行狀態：{'完成' if completed else '提前結束'}",
               f"- 韌體 STATUS：`{status.replace(chr(96), chr(39))}`",
@@ -273,7 +288,7 @@ def report_flight(session, scenario, measurement, status):
               "- Yaw 為命令值（MPU6050 無磁力計），不列入誤差計算。",
               f"- 資料品質：{session.quality.summary()}"]
     if session.label != "實測":
-        report.insert(3, "此為模擬結果。FakeDevice 未建模上述硬體遲滯。")
+        report.insert(4, "此為模擬結果。FakeDevice 未建模硬體遲滯。")
     if scenario:
         report.extend(["", "| 動作 | 樣本 | Pitch RMSE (°) |", "| --- | ---: | ---: |"])
         for action, values in by_label.items():
@@ -286,6 +301,8 @@ def report_flight(session, scenario, measurement, status):
         pitch_axis.plot(pc_time, target, "--", label="Target Pitch")
         pitch_axis.plot(pc_time, measured, label="Measured Pitch")
         yaw_axis.plot(pc_time, [s.cmdY for s in samples], label="Yaw command only")
+        if key_events:
+            mark_key_presses(pitch_axis, key_events)
         for index, (begin, _) in enumerate(segments):
             finish = segments[index + 1][0] if index + 1 < len(segments) else end - start
             for axis in (pitch_axis, yaw_axis):

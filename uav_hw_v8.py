@@ -292,7 +292,9 @@ class Session:
 
     def send_track(self, pitch, yaw):
         # TRACK 成功沒有 ACK；接收與檢查錯誤由飛行迴圈處理。
-        text = f"TRACK {pitch:.3f} {yaw:.3f}"
+        self.send_unacknowledged(f"TRACK {pitch:.3f} {yaw:.3f}")
+
+    def send_unacknowledged(self, text):
         self.events.writerow((self.now(), "command", text))
         self.device.write(text)
 
@@ -714,6 +716,19 @@ def flight(session, scenario):
         return measurement.result()
 
 
+
+def monitor_command(session, text):
+    text = " ".join(text.upper().split())
+    if not text:
+        return None
+    if text.split(maxsplit=1)[0] == "TRACK":
+        session.send_unacknowledged(text)
+        return None
+    try:
+        return session.send_command(text)
+    except TimeoutError as exc:
+        return f"警告：{exc}"
+
 def monitor(session):
     commands = queue.Queue()
     results = queue.Queue()
@@ -736,9 +751,13 @@ def monitor(session):
                 try:
                     text = commands.get_nowait()
                 except queue.Empty:
-                    session.receive(0.05)
+                    response = session.receive(0.05)
+                    if isinstance(response, str) and response.startswith(("ERR", "WARN")):
+                        results.put(response)
                 else:
-                    results.put(session.send_command(text))
+                    response = monitor_command(session, text)
+                    if response is not None:
+                        results.put(response)
         except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
             results.put(exc)
 

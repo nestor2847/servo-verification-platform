@@ -5,7 +5,8 @@ namespace Config {
 constexpr int YawPin = 18, PitchPin = 19, SdaPin = 21, SclPin = 22;
 constexpr int PitchCenter = 90, YawCenter = 115;
 constexpr int YAW_SIGN = -1, GYRO_PITCH_SIGN = -1, GYRO_ROLL_SIGN = 1;
-constexpr float PitchDegPerCmd = 0.52f, YawDegPerCmd = 0.52f;
+constexpr float PitchDegPerCmd = 0.52f, YawDegPerCmd = 0.48f;
+constexpr float PitchTrackBacklashDeg = 8.0f, PitchTrackBacklashMaxDeg = 15.0f;
 constexpr float PitchMin = -40, PitchMax = 30, YawMin = -40, YawMax = 40;
 constexpr int RawMin = 0, RawMax = 180;
 constexpr int Overshoot = 20;

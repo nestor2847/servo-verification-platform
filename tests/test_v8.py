@@ -27,6 +27,7 @@ class FakeDevice:
         self.calibrated = calibrated
         self.zero_at = None
         self.last_track = None
+        self.backlash = 8.0
 
     def now(self):
         return self.clock
@@ -56,7 +57,19 @@ class FakeDevice:
                 self.calibrated = True
             zero = "YES" if self.calibrated else "BUSY" if self.zero_at is not None else "NO"
             calibration = "pitch0=-2.50 gyroBias=1.25,2.50,-3.00" if self.zero_at else "pitch0=0.00 gyroBias=0,0,0"
-            response = f"OK STATUS P=0 Y=0 IMU=OK WHO_AM_I=0x70 ZERO={zero} {calibration}"
+            response = (f"OK STATUS P=0 Y=0 IMU=OK WHO_AM_I=0x70 ZERO={zero} {calibration} "
+                        f"BACKLASH={self.backlash:.3f}")
+        elif words[0] == "BACKLASH":
+            try:
+                [setting] = words[1:]
+                value = float(setting)
+                if not 0 <= value <= 15:
+                    raise ValueError
+            except ValueError:
+                response = "ERR RANGE"
+            else:
+                self.backlash = value
+                response = f"OK BACKLASH {value:.3f}"
         elif text == "ZERO":
             response = "OK ZERO START"
             self.zero_at = self.clock + 3.0

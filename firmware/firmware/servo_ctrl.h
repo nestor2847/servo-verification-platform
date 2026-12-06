@@ -12,6 +12,8 @@ class ServoCtrl {
   bool angle(char axis, float degrees, uint32_t now);
   bool raw(char axis, int command, uint32_t now);
   bool track(float pitch, float yaw);
+  bool setBacklash(float degrees);
+  float backlash() const { return backlashDeg_; }
   float targetPitch() const { return pitchDeg_; }
   float targetYaw() const { return yawDeg_; }
   float pitchCommand() const { return pitchTarget_; }
@@ -22,7 +24,8 @@ class ServoCtrl {
   void setPitch(int command, uint32_t now);
   void setYaw(int command);
   void write(int pin, int command);
-  bool ready_ = false, approach_ = false;
+  bool ready_ = false, approach_ = false, trackPitchRising_ = false;
+  float backlashDeg_ = Config::PitchTrackBacklashDeg;
   float pitchTarget_ = Config::PitchCenter, pitchOutput_ = Config::PitchCenter;
   float yawTarget_ = Config::YawCenter;
   float pitchDeg_ = 0, yawDeg_ = 0;

@@ -143,3 +143,37 @@ def test_default_scenario_runs_end_to_end(tmp_path, monkeypatch):
     assert max(float(row["cmdY"]) for row in samples) == 30
     report = (out / "report.md").read_text(encoding="utf-8")
     assert all(text in report for text in ("模擬", "完成", "Pitch RMSE", "掉包 0", "邊前進邊右轉", "Yaw 為命令值"))
+    assert "開始時 TRACK Pitch 補償設定：8.000°" in report
+
+
+def test_monitor_track_is_fire_and_forget_and_timeout_is_nonfatal(tmp_path):
+    class SilentStatus(FakeDevice):
+        def write(self, text):
+            if text == "STATUS":
+                self.commands.append(text)
+                return
+            super().write(text)
+
+    fake = SilentStatus(zero_message=False)
+    session = v8.Session(fake, tmp_path, "模擬")
+    try:
+        assert v8.monitor_command(session, "track 2.5 -3") is None
+        assert fake.now() == 0 and fake.commands == ["TRACK 2.5 -3"]
+        assert v8.monitor_command(session, "STATUS").startswith("警告：")
+        assert v8.monitor_command(session, "BACKLASH 7.5") == "OK BACKLASH 7.500"
+        assert v8.monitor_command(session, "BACKLASH 16") == "ERR RANGE"
+        assert fake.backlash == 7.5
+    finally:
+        session.close()
+
+
+def test_interactive_key_presses_use_discrete_plot_marks():
+    from matplotlib.figure import Figure
+    from uav_flight_v8 import mark_key_presses
+
+    axis = Figure().subplots()
+    mark_key_presses(axis, [(0.25, "w"), (1, " "), (2, "escape")])
+    assert not axis.patches
+    assert axis.lines[0].get_marker() == "v"
+    assert list(axis.lines[0].get_xdata()) == [0.25, 1, 2]
+    assert [text.get_text() for text in axis.texts] == ["W", "Space", "Esc"]

@@ -46,11 +46,17 @@ void Protocol::command(uint32_t now, ServoCtrl& servo, const ImuMpu6050& imu, At
   if (!verb) return;
 
   if (!arg && strcmp(verb, "STATUS") == 0) {
-    Serial.printf("OK STATUS P=%.2f Y=%.2f SERVO_P=%.6g OUT_P=%.6g SERVO_Y=%.6g IMU=%s WHO_AM_I=0x%02X ZERO=%s pitch0=%.2f roll0=%.2f gyroBias=%.2f,%.2f,%.2f\n",
+    Serial.printf("OK STATUS P=%.2f Y=%.2f SERVO_P=%.6g OUT_P=%.6g SERVO_Y=%.6g IMU=%s WHO_AM_I=0x%02X ZERO=%s pitch0=%.2f roll0=%.2f gyroBias=%.2f,%.2f,%.2f BACKLASH=%.3f\n",
                   servo.targetPitch(), servo.targetYaw(), servo.pitchCommand(), servo.pitchOutput(),
                   servo.yawCommand(), imu.ready() ? "OK" : "ERR", unsigned(imu.whoAmI()),
                   attitude.busy() ? "BUSY" : attitude.zeroed() ? "YES" : "NO",
-                  attitude.pitch0(), attitude.roll0(), attitude.biasX(), attitude.biasY(), attitude.biasZ());
+                  attitude.pitch0(), attitude.roll0(), attitude.biasX(), attitude.biasY(), attitude.biasZ(), servo.backlash());
+    return;
+  }
+  if (strcmp(verb, "BACKLASH") == 0 && arg && !value) {
+    float degrees;
+    if (!trackNumber(arg, degrees) || !servo.setBacklash(degrees)) Serial.println("ERR RANGE");
+    else Serial.printf("OK BACKLASH %.3f\n", servo.backlash());
     return;
   }
   if (strcmp(verb, "TRACK") == 0 && arg && value && !extra) {
