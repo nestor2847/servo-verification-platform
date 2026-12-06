@@ -89,3 +89,40 @@ arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware
 正式版尚未燒錄。待驗證項目包括兩款 IMU 的初始化、斷線恢復、UART 吞吐與 100 Hz 實測、零點及濾波誤差、伺服行程、Yaw 的校正係數和三個方向符號。12/3～12/5 報告的實測結果來自測試程式。
 
 硬體驗證後，以同一環境及命令重新編譯，成功使用 Flash 316,987 bytes（24%）、全域變數 RAM 23,880 bytes（7%）。使用者已驗證 Pitch／Yaw 正負方向、陀螺儀量程調整、Pitch 校正及遲滯。實測細節見 [正式韌體 V1 硬體驗證](docs/TEST_REPORT_2026-12-05.md#正式韌體-v1-硬體驗證)。本次未重新燒錄或重測，其餘項目仍待驗證。
+
+
+## Python V8 驗證（2026-12-05，Perth）
+
+新增硬體監看、Pitch autotest 與校正前後比較、Yaw 功能測試及 CSV 回放。規格見 [PYTHON_V8_SPEC.md](docs/PYTHON_V8_SPEC.md)。執行方式見 README。
+
+在 Windows 的專案 `.venv` 執行 `python -B -m pytest -q`，pytest 9.2.0、Matplotlib Agg，27 項通過（含 V6／V7）。另以 FakeDevice、5 個目標、每組 3 次執行兩組 Pitch 校正比較，30/30 次穩定，PASS，掉包及壞資料行皆為 0，有效取樣率 100 Hz。以上為模擬。
+
+待硬體驗證：COM 埠重開機／校正握手、持續 UART 吞吐與掉包、GUI／終端指令及關閉清理、Pitch 固定方向與穩定門檻、Yaw `YAW_GYRO_SIGN` 與反應時間。FakeDevice 未連接 ESP32。
+
+
+### V8 即時圖表與序列埠修正（2026-12-05，Perth）
+
+- Windows 專案 .venv 執行 `python -B -m pytest -q`，pytest 9.2.0、Matplotlib Agg，33 項通過。涵蓋 DTR／RTS 設定順序、STATUS／HOME／ZERO 握手、樣本標準差、關埠時佇列尾端資料，以及即時圖表與取樣分離。
+- 以 FakeDevice 和 TkAgg 執行 `autotest --compare --live`，單一目標兩組各兩次，4/4 穩定、PASS。GUI 完成 55 次重繪後自動關閉。報告與 CSV 均為 1,714 筆有效資料，零掉包。以上為模擬。
+- 待實測 Windows COM 埠的控制線行為、連線前兩種校正狀態、回 HOME 後關埠是否仍會抽動或卡住，以及開啟即時圖表時的串流品質與穩定判定。
+
+
+### V8 3D 即時畫面（2026-12-05，Perth）
+
+- Windows 專案 .venv 執行 `python -B -m pytest -q`，pytest 9.2.0、Matplotlib Agg，共 43 項通過。驗證姿態方向、模型重疊與色彩、視角保留、背景重繪及不同速度的回放時間軸。
+- TkAgg 與 FakeDevice 模擬測試，monitor 為 12.80 Hz、autotest --compare --live 為 12.90 Hz，兩次均為 100 Hz 資料取樣及 0 掉包。autotest 4/4 次穩定、PASS。截圖存於本機忽略的 logs。
+- 以 100 倍速驗證 21:41:33 compare 的 raw.csv 能播放至結尾，共 15,090 筆。尚待用原速與真實動作比對，以及確認實機的 Pitch、Yaw、長時間傳輸與滑鼠旋轉。
+
+
+### V8 視角快捷鍵、繪圖限點與測試前校正
+
+- 使用者回報前版實機驗證通過。抬頭與 Yaw 右轉方向正確，連線未重開機、結束未卡住，約 3 分鐘收到 18,165 筆、100 Hz、零掉包，畫面 12.2 Hz。
+- Windows 專案 .venv 執行 `python -B -m pytest -q`，pytest 9.2.0、Matplotlib Agg，48 項通過。包含視角快捷鍵、繪圖限點、校正順序與報告欄位。
+- 同一筆電的 FakeDevice／TkAgg monitor 對照使用約 10 秒預填資料及 6.5 秒顯示。最終一組由 11.96 Hz（42a3022）到 12.33 Hz（本次），均 100 Hz、零掉包。短測更新率會波動，尚未實機測量本次版本。
+
+
+### 韌體濾波與 V8 回 HOME 校正路徑（2026-12-06，Perth）
+
+- 使用者實測：τ 從 0.5 s 調為 0.2 s 後，已校正組最長穩定時間從 2.85 s 降至 2.28 s，結果 PASS。另兩次 0° 誤差為 +1.25° 與 +0.11°，懷疑 HOME 到達方向受遲滯影響。
+- autotest（含 compare）校正前依序送 ANGLE P 30、等 1.5 秒、HOME、等 2 秒、ZERO。固定到達路徑是否改善零點重複性，仍待使用者實機複測。
+- Windows 專案 .venv 以 Matplotlib Agg 執行 `python -B -m pytest -q`，48 項通過。ESP32 Dev Module 以 Arduino-ESP32 core 3.3.12 執行 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware`，成功，Flash 316,995 bytes（24%）、全域 RAM 23,880 bytes（7%）。
