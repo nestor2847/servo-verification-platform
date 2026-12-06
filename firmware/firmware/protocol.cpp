@@ -5,7 +5,20 @@
 #include <stdlib.h>
 #include <string.h>
 
+static bool trackNumber(const char* text, float& number) {
+  char* end = nullptr;
+  errno = 0;
+  number = strtof(text, &end);
+  return !errno && end != text && !*end && isfinite(number);
+}
+
 void Protocol::poll(uint32_t now, ServoCtrl& servo, const ImuMpu6050& imu, Attitude& attitude) {
+  // IMU 故障由主程式回 HOME；串流停止則維持目前的 PWM。
+  if (!imu.ready()) tracking_ = false;
+  if (tracking_ && now - lastTrackMs_ > Config::TrackTimeoutMs) {
+    tracking_ = false;
+    Serial.println("WARN TRACK TIMEOUT");
+  }
   // 每次只處理有限字元，避免串列資料淹沒取樣；過長行整行丟棄。
   for (unsigned i = 0; i < 64 && Serial.available(); ++i) {
     const int c = Serial.read();
@@ -40,7 +53,21 @@ void Protocol::command(uint32_t now, ServoCtrl& servo, const ImuMpu6050& imu, At
                   attitude.pitch0(), attitude.roll0(), attitude.biasX(), attitude.biasY(), attitude.biasZ());
     return;
   }
+  if (strcmp(verb, "TRACK") == 0 && arg && value && !extra) {
+    float pitch, yaw;
+    if (!trackNumber(arg, pitch) || !trackNumber(value, yaw)) Serial.println("ERR RANGE");
+    else if (!imu.ready()) Serial.println("ERR IMU");
+    else if (!servo.ready()) Serial.println("ERR SERVO");
+    else if (attitude.busy()) Serial.println("ERR ZERO busy");
+    else if (!servo.track(pitch, yaw)) Serial.println("ERR RANGE");
+    else {
+      lastTrackMs_ = now;
+      tracking_ = true;
+    }
+    return;
+  }
   if (!arg && strcmp(verb, "HOME") == 0) {
+    tracking_ = false;
     if (!servo.ready()) Serial.println("ERR SERVO");
     else {
       servo.home(now);
@@ -82,6 +109,7 @@ void Protocol::command(uint32_t now, ServoCtrl& servo, const ImuMpu6050& imu, At
       Serial.println("ERR ZERO busy");
     } else {
       const bool ok = raw ? servo.raw(arg[0], int(number), now) : servo.angle(arg[0], number, now);
+      if (ok) tracking_ = false;
       if (ok) Serial.printf("OK %s %c %.2f\n", verb, arg[0], number);
       else Serial.println("ERR RANGE");
     }

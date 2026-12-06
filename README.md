@@ -31,3 +31,17 @@ python -m pytest -q
 3D 模型的實線為實測 Pitch／Roll，半透明虛線為目標姿態。兩架的 Yaw 都採命令值。可以拖曳旋轉視角，或按 `1` 切到斜上方（預設）、`2` 切到側面觀察 Pitch、`3` 切到正上方觀察 Yaw。畫面會標示目前視角，關窗後終端機顯示實際更新率。最近 10 秒的曲線每條最多繪製 300 點，CSV、穩定判斷與資料品質統計仍使用完整資料。回放按 raw.csv 的 PC 時間間距播放，`--speed 1.0` 為原速，播完保留最後畫面供檢視。畫面規格見 [PYTHON_V8_LIVEVIEW_SPEC.md](docs/PYTHON_V8_LIVEVIEW_SPEC.md)。
 
 `autotest`（含 `--compare`）每次執行先送 `ANGLE P 30`，等 1.5 秒，再送 `HOME`，等 2 秒後送 `ZERO`，讓校正前的 HOME 都從同一側到達。收到 `OK ZERO` 確認校正完成後才開始測試，報告會記錄當次的 pitch0 與三軸陀螺儀偏移。校正時請保持雲台靜止。已校正的雲台在 `monitor` 連線時可以直接監看，如雲台曾被移動，請在 `HOME` 後輸入 `ZERO`。
+
+
+## V8｜桌上型雲台飛行姿態展示
+
+```powershell
+python uav_hw_v8.py flight --port COM5 --scenario scenarios/basic_flight.json
+python uav_hw_v8.py flight --port COM5 --interactive
+```
+
+請先更新支援 TRACK 的 ESP32 韌體。每次開始前依 V8 的固定路徑回 HOME 並重新校正。預設劇本約 24 秒，使用 cosine easing 平滑過渡，並以 25 Hz 送出 TRACK。
+
+鍵盤模式可按 W 前進、放開 W 回正，S 煞車，A／D 左右轉，H 懸停，R 雙軸重設。空白鍵停止 TRACK 並送 HOME，Esc 結束。視角仍可用 1／2／3 切換。正常關窗會送 HOME；若程式意外中止或通訊中斷，韌體看門狗會保持當前位置。
+
+輸出包含 raw.csv、events.csv、report.md、plot.png。報告以實測 Pitch 減目標 Pitch 計算追蹤誤差，互相關延遲僅為估計值。Yaw 是命令值且未納入誤差。TRACK 的動態誤差包含遲滯，與 autotest 定點精度採不同量測方式。詳見 [FLIGHT_SIM_SPEC.md](docs/FLIGHT_SIM_SPEC.md)。

@@ -52,7 +52,7 @@ def model_segments():
 class LiveView:
     """只消費姿態快照。呼叫端可提供 UART、回放或其他模擬來源。"""
 
-    def __init__(self, figure, title, *, blit=False):
+    def __init__(self, figure, title, *, blit=False, key_help=""):
         from matplotlib.font_manager import fontManager
 
         self.figure = figure
@@ -62,6 +62,8 @@ class LiveView:
         font = {"fontfamily": cjk} if cjk else {}
         figure.suptitle(title, y=0.97, fontweight="bold", **font)
         self.subtitle = figure.text(0.5, 0.915, "", ha="center", **font)
+        if key_help:
+            figure.text(0.5, 0.89, key_help, ha="center", fontsize=9, **font)
         grid = figure.add_gridspec(3, 2, width_ratios=(1, 1.15), left=0.045, right=0.975,
                                    top=0.86, bottom=0.16, wspace=0.23, hspace=0.72)
         self.model = figure.add_subplot(grid[:, 0], projection="3d")

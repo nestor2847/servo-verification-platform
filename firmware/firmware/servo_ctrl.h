@@ -11,6 +11,7 @@ class ServoCtrl {
   void update(uint32_t now);
   bool angle(char axis, float degrees, uint32_t now);
   bool raw(char axis, int command, uint32_t now);
+  bool track(float pitch, float yaw);
   float targetPitch() const { return pitchDeg_; }
   float targetYaw() const { return yawDeg_; }
   int pitchCommand() const { return pitchTarget_; }

@@ -9,7 +9,7 @@ constexpr float PitchDegPerCmd = 0.52f, YawDegPerCmd = 0.52f;
 constexpr float PitchMin = -40, PitchMax = 30, YawMin = -40, YawMax = 40;
 constexpr int RawMin = 0, RawMax = 180;
 constexpr int Overshoot = 20;
-constexpr uint32_t OvershootMs = 500, SettleMs = 2000;
+constexpr uint32_t OvershootMs = 500, SettleMs = 2000, TrackTimeoutMs = 500;
 constexpr uint32_t PwmHz = 50;
 constexpr uint8_t PwmBits = 16;
 constexpr int MapMinUs = 1000, MapMaxUs = 2000, SafeMinUs = 500, SafeMaxUs = 2400;

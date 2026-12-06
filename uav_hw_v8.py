@@ -42,7 +42,7 @@ class Sample:
 def parse_line(line, pc_time=0.0):
     """解析資料或控制回應。無效資料列拋出 ValueError，其他診斷文字略過。"""
     line = line.strip()
-    if line.startswith(("OK ", "ERR ")) or line in ("OK", "ERR"):
+    if line.startswith(("OK ", "ERR ", "WARN ")) or line in ("OK", "ERR"):
         return line
     parts = line.split(",")
     if parts[0] != "$D":
@@ -289,6 +289,12 @@ class Session:
                 if verb != "ZERO" or value == "OK ZERO START":
                     return value
         raise TimeoutError(f"等待指令回應逾時：{text}")
+
+    def send_track(self, pitch, yaw):
+        # TRACK 成功沒有 ACK；接收與檢查錯誤由飛行迴圈處理。
+        text = f"TRACK {pitch:.3f} {yaw:.3f}"
+        self.events.writerow((self.now(), "command", text))
+        self.device.write(text)
 
     def require(self, text):
         response = self.send_command(text)
@@ -590,7 +596,7 @@ def report_yawtest(session, args, status, measurement):
     return not failures
 
 def display(samples, *, live=False, replay=False, tick=None, hardware=False, progress=None,
-            quality=None, speed=1.0):
+            quality=None, speed=1.0, flight_keys=None, key_help=""):
     import matplotlib.pyplot as plt
     from uav_liveview_v8 import HISTORY_SECONDS, UPDATE_MS, LiveView, ReplayTimeline
 
@@ -602,9 +608,22 @@ def display(samples, *, live=False, replay=False, tick=None, hardware=False, pro
         title = "V8 | HARDWARE（實測）" if hardware else "V8 | SIMULATION（模擬）"
         timeline = None
         quality = quality if quality is not None else Quality()
+    if flight_keys is not None:
+        title = "V8 | FLIGHT（實測）" if hardware else "V8 | FLIGHT（模擬）"
     figure = plt.figure(figsize=(13, 7.5))
     canvas = figure.canvas
-    view = LiveView(figure, title, blit=True)
+    view = LiveView(figure, title, blit=True, key_help=key_help)
+    if flight_keys is not None:
+        # 飛行按鍵由本模式接管，避免 S、H、R 同時觸發工具列快捷鍵。
+        canvas.mpl_disconnect(canvas.manager.key_press_handler_id)
+
+        def post_key(event, pressed):
+            if event.key:
+                key = event.key.lower()
+                flight_keys.put((" " if key == "space" else key, pressed))
+
+        canvas.mpl_connect("key_press_event", lambda event: post_key(event, True))
+        canvas.mpl_connect("key_release_event", lambda event: post_key(event, False))
     consumed = 0
     errors = []
 
@@ -672,6 +691,26 @@ def live_autotest(session, args):
         finally:
             if not measurement.done():
                 session.cancelled.set()
+        return measurement.result()
+
+
+
+def flight(session, scenario):
+    from concurrent.futures import ThreadPoolExecutor
+    from uav_flight_v8 import KEY_HELP, run_motion
+
+    keys = queue.Queue()
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        measurement = worker.submit(run_motion, session, scenario, keys)
+        try:
+            display(session.samples, live=True, hardware=session.label == "實測",
+                    tick=lambda: not measurement.done(), progress=lambda: session.progress,
+                    quality=session.quality, flight_keys=keys,
+                    key_help="Space／Esc 結束並回 HOME" if scenario else KEY_HELP)
+        finally:
+            if not measurement.done():
+                # 關閉視窗走正常清理路徑，停止 TRACK 並送 HOME。
+                keys.put(("escape", True))
         return measurement.result()
 
 
@@ -761,7 +800,7 @@ def replay(path, output_root, speed=1.0):
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="V8 雲台實測監看及自動驗證")
     sub = parser.add_subparsers(dest="mode", required=True)
-    for name in ("monitor", "autotest", "yawtest", "replay"):
+    for name in ("monitor", "autotest", "yawtest", "replay", "flight"):
         command = sub.add_parser(name)
         command.add_argument("--baud", type=int, default=BAUD)
         command.add_argument("--out", type=Path, default=Path("logs"))
@@ -770,6 +809,10 @@ def parse_args(argv=None):
             command.add_argument("--speed", type=float, default=1.0)
         else:
             command.add_argument("--port", required=True)
+        if name == "flight":
+            controls = command.add_mutually_exclusive_group(required=True)
+            controls.add_argument("--scenario", type=Path)
+            controls.add_argument("--interactive", action="store_true")
         if name in ("autotest", "yawtest"):
             command.add_argument("--max-drop-rate", type=float, default=0.1, help="百分比，預設 0.1")
         if name == "autotest":
@@ -799,6 +842,11 @@ def parse_args(argv=None):
 def run(args, device_factory=SerialDevice, *, label="實測"):
     if args.mode == "replay":
         return replay(args.csv, args.out, args.speed)
+    scenario = None
+    if args.mode == "flight" and args.scenario is not None:
+        from uav_flight_v8 import load_scenario
+
+        scenario = load_scenario(args.scenario)
     output = run_directory(args.out, args.mode)
     if label == "實測":
         print("連線中，正在確認 ESP32 的零點校正狀態，請勿觸碰雲台")
@@ -809,7 +857,7 @@ def run(args, device_factory=SerialDevice, *, label="實測"):
         device.close()
         raise
     try:
-        status = session.wait_ready(recalibrate=args.mode == "autotest")
+        status = session.wait_ready(recalibrate=args.mode in ("autotest", "flight"))
         if args.mode == "monitor":
             print("如雲台曾被移動，請在 HOME 後輸入 ZERO")
         session.require("STREAM ON")
@@ -817,6 +865,8 @@ def run(args, device_factory=SerialDevice, *, label="實測"):
             return monitor(session)
         if args.mode == "autotest":
             measurement = live_autotest(session, args) if args.live else autotest(session, args)
+        elif args.mode == "flight":
+            measurement = flight(session, scenario)
         else:
             measurement = yawtest(session)
     finally:
@@ -826,6 +876,10 @@ def run(args, device_factory=SerialDevice, *, label="實測"):
     # CSV 和序列埠都已關閉，報告與終端機讀取同一份最終統計。
     if args.mode == "autotest":
         return report_autotest(session, args, status, measurement)
+    if args.mode == "flight":
+        from uav_flight_v8 import report_flight
+
+        return report_flight(session, scenario, measurement, status)
     return report_yawtest(session, args, status, measurement)
 
 

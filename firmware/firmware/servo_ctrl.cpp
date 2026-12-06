@@ -2,6 +2,14 @@
 #include <math.h>
 using namespace Config;
 
+static int pitchServo(float degrees) {
+  return lroundf(PitchCenter - degrees / PitchDegPerCmd);
+}
+
+static int yawServo(float degrees) {
+  return lroundf(YawCenter + YAW_SIGN * degrees / YawDegPerCmd);
+}
+
 void ServoCtrl::write(int pin, int command) {
   // 校正映射允許 Yaw 角度模式超過命令 180；最終脈寬仍受硬限制。
   const int pulse = constrain(MapMinUs + command * (MapMaxUs - MapMinUs) / 180,
@@ -69,15 +77,28 @@ bool ServoCtrl::angle(char axis, float degrees, uint32_t now) {
   if (!ready_ || !isfinite(degrees)) return false;
   if (axis == 'P' && degrees >= PitchMin && degrees <= PitchMax) {
     pitchDeg_ = degrees;
-    setPitch(lroundf(PitchCenter - degrees / PitchDegPerCmd), now);
+    setPitch(pitchServo(degrees), now);
     return true;
   }
   if (axis == 'Y' && degrees >= YawMin && degrees <= YawMax) {
     yawDeg_ = degrees;
-    setYaw(lroundf(YawCenter + YAW_SIGN * degrees / YawDegPerCmd));
+    setYaw(yawServo(degrees));
     return true;
   }
   return false;
+}
+
+bool ServoCtrl::track(float pitch, float yaw) {
+  // 兩軸都合法才接受；取消未完成的單向趨近，直接更新 PWM。
+  if (!ready_ || !isfinite(pitch) || !isfinite(yaw) ||
+      pitch < PitchMin || pitch > PitchMax || yaw < YawMin || yaw > YawMax) return false;
+  approach_ = false;
+  pitchDeg_ = pitch;
+  yawDeg_ = yaw;
+  pitchOutput_ = pitchTarget_ = pitchServo(pitch);
+  write(PitchPin, pitchOutput_);
+  setYaw(yawServo(yaw));
+  return true;
 }
 
 bool ServoCtrl::raw(char axis, int command, uint32_t now) {

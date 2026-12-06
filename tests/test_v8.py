@@ -26,6 +26,7 @@ class FakeDevice:
         self.commands = []
         self.calibrated = calibrated
         self.zero_at = None
+        self.last_track = None
 
     def now(self):
         return self.clock
@@ -33,6 +34,22 @@ class FakeDevice:
     def write(self, text):
         self.commands.append(text)
         words = text.split()
+        if words[0] == "TRACK":
+            if len(words) != 3:
+                self.pending.append((self.clock, "ERR UNKNOWN"))
+                return
+            try:
+                pitch, yaw = map(float, words[1:])
+            except ValueError:
+                pitch = yaw = math.nan
+            if not (-40 <= pitch <= 30 and -40 <= yaw <= 40):
+                self.pending.append((self.clock, "ERR RANGE"))
+                return
+            self.cmd_p, self.cmd_y = pitch, yaw
+            self.last_track = self.clock
+            return  # TRACK 成功不產生 ACK
+        if words[0] in ("HOME", "RAW", "ANGLE"):
+            self.last_track = None
         response = "OK " + text
         if text == "STATUS":
             if self.zero_at is not None and self.clock >= self.zero_at:
@@ -65,6 +82,12 @@ class FakeDevice:
     def read(self, timeout):
         deadline = self.clock + timeout
         reply = self.pending[0] if self.pending else None
+        warn_at = self.last_track + 0.501 if self.last_track is not None else math.inf
+        if warn_at <= min(deadline, reply[0] if reply else math.inf,
+                          self.next_sample if self.stream else math.inf):
+            self.clock = warn_at
+            self.last_track = None
+            return self.clock, "WARN TRACK TIMEOUT"
         if reply and reply[0] <= deadline and (not self.stream or reply[0] <= self.next_sample):
             self.clock = reply[0]
             return self.pending.pop(0)

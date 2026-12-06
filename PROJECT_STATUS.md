@@ -126,3 +126,11 @@ arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware
 - 使用者實測：τ 從 0.5 s 調為 0.2 s 後，已校正組最長穩定時間從 2.85 s 降至 2.28 s，結果 PASS。另兩次 0° 誤差為 +1.25° 與 +0.11°，懷疑 HOME 到達方向受遲滯影響。
 - autotest（含 compare）校正前依序送 ANGLE P 30、等 1.5 秒、HOME、等 2 秒、ZERO。固定到達路徑是否改善零點重複性，仍待使用者實機複測。
 - Windows 專案 .venv 以 Matplotlib Agg 執行 `python -B -m pytest -q`，48 項通過。ESP32 Dev Module 以 Arduino-ESP32 core 3.3.12 執行 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware`，成功，Flash 316,995 bytes（24%）、全域 RAM 23,880 bytes（7%）。
+
+
+## V8 飛行姿態展示（flight-sim 分支）
+
+- 韌體新增 TRACK，支援雙軸直接追蹤與逾時保位。Python flight 支援 24 秒劇本、鍵盤控制、LiveView 與 Pitch 動態追蹤報告。適用於桌上型雙軸雲台的姿態展示。
+- Windows 專案 .venv 使用 Python 3.12.10、pytest 9.2.0 與 Matplotlib Agg 執行 `python -B -m pytest -q`，62 項通過，含原有 48 項。ESP32 Dev Module 使用 Arduino-ESP32 core 3.3.12 執行 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware`，Flash 317,551 bytes（24%）、全域 RAM 23,880 bytes（7%）。
+- FakeDevice／TkAgg 完成預設劇本，601 筆 TRACK、100 Hz 串流、零掉包，畫面 14.73 Hz。Pitch RMSE 0.497°、最大絕對誤差 3.001°、互相關延遲 40 ms，皆為模擬。
+- 待實機驗證劇本平順度、Pitch 動態誤差與延遲、鍵盤各鍵方向與反應、通訊中斷看門狗及長時間掉包。正常結束送 HOME。
