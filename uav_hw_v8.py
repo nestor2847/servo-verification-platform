@@ -224,6 +224,10 @@ class Session:
             if status.startswith("OK STATUS"):
                 fields = status.split()
                 if recalibrate and ("ZERO=YES" in fields or "ZERO=NO" in fields):
+                    # 以固定方向回 HOME，減少齒隙造成的零點差異。
+                    self.require("ANGLE P 30")
+                    for _ in self.until(self.now() + 1.5):
+                        pass
                     self.require("HOME")
                     for _ in self.until(self.now() + 2):
                         pass

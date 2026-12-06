@@ -119,3 +119,10 @@ arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware
 - 使用者回報前版實機驗證通過。抬頭與 Yaw 右轉方向正確，連線未重開機、結束未卡住，約 3 分鐘收到 18,165 筆、100 Hz、零掉包，畫面 12.2 Hz。
 - Windows 專案 .venv 執行 `python -B -m pytest -q`，pytest 9.2.0、Matplotlib Agg，48 項通過。包含視角快捷鍵、繪圖限點、校正順序與報告欄位。
 - 同一筆電的 FakeDevice／TkAgg monitor 對照使用約 10 秒預填資料及 6.5 秒顯示。最終一組由 11.96 Hz（42a3022）到 12.33 Hz（本次），均 100 Hz、零掉包。短測更新率會波動，尚未實機測量本次版本。
+
+
+### 韌體濾波與 V8 回 HOME 校正路徑（2026-12-06，Perth）
+
+- 使用者實測：τ 從 0.5 s 調為 0.2 s 後，已校正組最長穩定時間從 2.85 s 降至 2.28 s，結果 PASS。另兩次 0° 誤差為 +1.25° 與 +0.11°，懷疑 HOME 到達方向受遲滯影響。
+- autotest（含 compare）校正前依序送 ANGLE P 30、等 1.5 秒、HOME、等 2 秒、ZERO。固定到達路徑是否改善零點重複性，仍待使用者實機複測。
+- Windows 專案 .venv 以 Matplotlib Agg 執行 `python -B -m pytest -q`，48 項通過。ESP32 Dev Module 以 Arduino-ESP32 core 3.3.12 執行 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware`，成功，Flash 316,995 bytes（24%）、全域 RAM 23,880 bytes（7%）。

@@ -179,7 +179,7 @@ def run_fake_autotest(output, *, compare=False):
 def test_fake_autotest(tmp_path):
     ok, device = run_fake_autotest(tmp_path, compare=True)
     assert ok and device.closed
-    assert device.commands.count("ANGLE P 30") == device.commands.count("RAW P 60") == 15
+    assert device.commands.count("ANGLE P 30") == 16 and device.commands.count("RAW P 60") == 15
     assert device.commands[-2:] == ["STREAM OFF", "HOME"]
     [out] = tmp_path.iterdir()
     assert {path.name for path in out.iterdir()} == {"raw.csv", "events.csv", "results.csv", "report.md", "plot.png"}
@@ -381,10 +381,11 @@ def test_pitch_run_uses_fresh_calibration_before_stream(tmp_path, compare):
         argv.append("--compare")
     assert v8.run(v8.parse_args(argv), lambda _port, _baud: device, label="模擬")
 
-    assert device.commands[:5] == ["STATUS", "HOME", "ZERO", "STATUS", "STREAM ON"]
+    assert device.commands[:6] == ["STATUS", "ANGLE P 30", "HOME", "ZERO", "STATUS", "STREAM ON"]
     assert device.commands.count("ZERO") == 1
-    assert device.sent_at[2][1] >= device.sent_at[1][1] + 2
-    assert device.sent_at[4][1] >= device.zero_at
+    assert device.sent_at[2][1] >= device.sent_at[1][1] + 1.5
+    assert device.sent_at[3][1] >= device.sent_at[2][1] + 2
+    assert device.sent_at[5][1] >= device.zero_at
     [report] = tmp_path.glob("*/report.md")
     body = report.read_text(encoding="utf-8")
     assert "本次零點校正：pitch0 = -2.50°，陀螺儀偏移 = 1.25,2.50,-3.00 counts" in body

@@ -30,4 +30,4 @@ python -m pytest -q
 
 3D 模型的實線為實測 Pitch／Roll，半透明虛線為目標姿態。兩架的 Yaw 都採命令值。可以拖曳旋轉視角，或按 `1` 切到斜上方（預設）、`2` 切到側面觀察 Pitch、`3` 切到正上方觀察 Yaw。畫面會標示目前視角，關窗後終端機顯示實際更新率。最近 10 秒的曲線每條最多繪製 300 點，CSV、穩定判斷與資料品質統計仍使用完整資料。回放按 raw.csv 的 PC 時間間距播放，`--speed 1.0` 為原速，播完保留最後畫面供檢視。畫面規格見 [PYTHON_V8_LIVEVIEW_SPEC.md](docs/PYTHON_V8_LIVEVIEW_SPEC.md)。
 
-`autotest`（含 `--compare`）每次執行先送 `HOME`，等 2 秒，再送 `ZERO`。收到 `OK ZERO` 確認校正完成後才開始測試，報告會記錄當次的 pitch0 與三軸陀螺儀偏移。校正時請保持雲台靜止。已校正的雲台在 `monitor` 連線時可以直接監看，如雲台曾被移動，請在 `HOME` 後輸入 `ZERO`。
+`autotest`（含 `--compare`）每次執行先送 `ANGLE P 30`，等 1.5 秒，再送 `HOME`，等 2 秒後送 `ZERO`，讓校正前的 HOME 都從同一側到達。收到 `OK ZERO` 確認校正完成後才開始測試，報告會記錄當次的 pitch0 與三軸陀螺儀偏移。校正時請保持雲台靜止。已校正的雲台在 `monitor` 連線時可以直接監看，如雲台曾被移動，請在 `HOME` 後輸入 `ZERO`。

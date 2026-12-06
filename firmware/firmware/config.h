@@ -17,5 +17,5 @@ constexpr uint32_t SampleUs = 10000, RetryMs = 1000, Baud = 921600;
 constexpr uint8_t ImuAddress = 0x68, MaxReadFailures = 5;
 constexpr uint32_t I2cHz = 100000;
 constexpr uint16_t I2cTimeoutMs = 50, ZeroSamples = 200;
-constexpr float GyroCountsPerDps = 32.8f, TauSeconds = 0.5f;
+constexpr float GyroCountsPerDps = 32.8f, TauSeconds = 0.2f;
 }
