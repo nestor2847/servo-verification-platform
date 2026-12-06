@@ -96,6 +96,18 @@ def test_estimates_known_lag_and_metrics():
     assert error_stats([-2, 0, 1]) == pytest.approx((np.sqrt(5/3), 2, -1/3))
 
 
+def test_track_preserves_subdegree_commands(tmp_path):
+    fake = FakeDevice(zero_message=False)
+    session = v8.Session(fake, tmp_path, "模擬")
+    try:
+        session.send_track(0.030, -0.030)
+        assert fake.commands == ["TRACK 0.030 -0.030"]
+        assert (fake.cmd_p, fake.cmd_y) == (0.03, -0.03)
+        assert fake.read(0) is None
+    finally:
+        session.close()
+
+
 def test_fake_track_timeout_warns_once_and_holds():
     fake = FakeDevice(zero_message=False)
     fake.write("TRACK 12 -15")

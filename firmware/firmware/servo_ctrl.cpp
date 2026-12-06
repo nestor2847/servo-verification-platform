@@ -2,20 +2,38 @@
 #include <math.h>
 using namespace Config;
 
-static int pitchServo(float degrees) {
-  return lroundf(PitchCenter - degrees / PitchDegPerCmd);
+static constexpr float pitchServo(float degrees) {
+  return PitchCenter - degrees / PitchDegPerCmd;
 }
 
-static int yawServo(float degrees) {
-  return lroundf(YawCenter + YAW_SIGN * degrees / YawDegPerCmd);
+static constexpr float yawServo(float degrees) {
+  return YawCenter + YAW_SIGN * degrees / YawDegPerCmd;
 }
 
-void ServoCtrl::write(int pin, int command) {
-  // 校正映射允許 Yaw 角度模式超過命令 180；最終脈寬仍受硬限制。
+static constexpr uint32_t DutyMax = (1UL << PwmBits) - 1;
+static constexpr uint32_t PeriodUs = 1000000UL / PwmHz;
+
+static constexpr uint32_t integerDuty(int command) {
+  // ANGLE／RAW 保留既有整數脈寬與 duty 截斷行為。
   const int pulse = constrain(MapMinUs + command * (MapMaxUs - MapMinUs) / 180,
                               SafeMinUs, SafeMaxUs);
-  const uint32_t duty = uint32_t(pulse) * ((1UL << PwmBits) - 1) / (1000000UL / PwmHz);
-  ledcWrite(pin, duty);
+  return uint32_t(pulse) * DutyMax / PeriodUs;
+}
+
+static constexpr uint32_t trackDuty(float command) {
+  // 保留脈寬的小數，最後才四捨五入至 LEDC 可輸出的最近 duty。
+  const float pulse = constrain(MapMinUs + command * (MapMaxUs - MapMinUs) / 180.0f,
+                                float(SafeMinUs), float(SafeMaxUs));
+  return uint32_t(pulse * DutyMax / PeriodUs + 0.5f);
+}
+
+static_assert(trackDuty(pitchServo(0.03f)) + 1 == trackDuty(pitchServo(0)), "TRACK Pitch duty step");
+static_assert(trackDuty(yawServo(0.03f)) + 1 == trackDuty(yawServo(0)), "TRACK Yaw duty step");
+static_assert(integerDuty(90) == 4915 && integerDuty(115) == 5367, "Legacy HOME PWM duty");
+static_assert(trackDuty(-500.0f) == 1638 && trackDuty(500.0f) == 7864, "TRACK pulse limits");
+
+void ServoCtrl::write(int pin, int command) {
+  ledcWrite(pin, integerDuty(command));
 }
 
 bool ServoCtrl::begin(uint32_t now) {
@@ -29,7 +47,7 @@ bool ServoCtrl::begin(uint32_t now) {
   }
   setYaw(YawCenter);
   pitchOutput_ = PitchCenter - Overshoot;
-  write(PitchPin, pitchOutput_);
+  write(PitchPin, PitchCenter - Overshoot);
   approach_ = true;
   approachStart_ = now;
   return true;
@@ -45,13 +63,10 @@ void ServoCtrl::setPitch(int command, uint32_t now) {
   if (approach_ && command == pitchTarget_) return;
   pitchTarget_ = command;
   approach_ = command < pitchOutput_;
-  if (approach_) {
-    pitchOutput_ = max(RawMin, command - Overshoot);
-    approachStart_ = now;
-  } else {
-    pitchOutput_ = command;
-  }
-  write(PitchPin, pitchOutput_);
+  const int output = approach_ ? max(RawMin, command - Overshoot) : command;
+  if (approach_) approachStart_ = now;
+  pitchOutput_ = output;
+  write(PitchPin, output);
 }
 
 void ServoCtrl::setYaw(int command) {
@@ -69,7 +84,7 @@ void ServoCtrl::home(uint32_t now) {
 void ServoCtrl::update(uint32_t now) {
   if (!approach_ || now - approachStart_ < OvershootMs) return;
   pitchOutput_ = pitchTarget_;
-  write(PitchPin, pitchOutput_);
+  write(PitchPin, static_cast<int>(pitchTarget_));
   approach_ = false;
 }
 
@@ -77,12 +92,12 @@ bool ServoCtrl::angle(char axis, float degrees, uint32_t now) {
   if (!ready_ || !isfinite(degrees)) return false;
   if (axis == 'P' && degrees >= PitchMin && degrees <= PitchMax) {
     pitchDeg_ = degrees;
-    setPitch(pitchServo(degrees), now);
+    setPitch(lroundf(pitchServo(degrees)), now);
     return true;
   }
   if (axis == 'Y' && degrees >= YawMin && degrees <= YawMax) {
     yawDeg_ = degrees;
-    setYaw(yawServo(degrees));
+    setYaw(lroundf(yawServo(degrees)));
     return true;
   }
   return false;
@@ -96,8 +111,9 @@ bool ServoCtrl::track(float pitch, float yaw) {
   pitchDeg_ = pitch;
   yawDeg_ = yaw;
   pitchOutput_ = pitchTarget_ = pitchServo(pitch);
-  write(PitchPin, pitchOutput_);
-  setYaw(yawServo(yaw));
+  yawTarget_ = yawServo(yaw);
+  ledcWrite(PitchPin, trackDuty(pitchOutput_));
+  ledcWrite(YawPin, trackDuty(yawTarget_));
   return true;
 }
 

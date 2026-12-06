@@ -134,3 +134,10 @@ arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware
 - Windows 專案 .venv 使用 Python 3.12.10、pytest 9.2.0 與 Matplotlib Agg 執行 `python -B -m pytest -q`，62 項通過，含原有 48 項。ESP32 Dev Module 使用 Arduino-ESP32 core 3.3.12 執行 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware`，Flash 317,551 bytes（24%）、全域 RAM 23,880 bytes（7%）。
 - FakeDevice／TkAgg 完成預設劇本，601 筆 TRACK、100 Hz 串流、零掉包，畫面 14.73 Hz。Pitch RMSE 0.497°、最大絕對誤差 3.001°、互相關延遲 40 ms，皆為模擬。
 - 待實機驗證劇本平順度、Pitch 動態誤差與延遲、鍵盤各鍵方向與反應、通訊中斷看門狗及長時間掉包。正常結束送 HOME。
+
+
+### TRACK 浮點 PWM 修正
+
+- 使用者實機觀察到 TRACK 連續追蹤卡頓。TRACK 改為保留浮點命令及微秒脈寬，到 16-bit duty 才量化，標稱解析度約 0.029°／duty。ANGLE／RAW 沿用原整數路徑。
+- 專案 .venv 使用 Matplotlib Agg 執行 `python -B -m pytest -q`，63 項通過。ESP32 Dev Module 使用 Arduino-ESP32 core 3.3.12 執行 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware` 成功。Flash 317,803 bytes（24%），全域 RAM 23,880 bytes（7%）。編譯檢查兩軸 duty 細分、500～2400 µs 脈寬限制和既有 HOME duty。
+- 本次未燒錄。改版後的劇本平順度和實際機構解析度仍待實機驗證。

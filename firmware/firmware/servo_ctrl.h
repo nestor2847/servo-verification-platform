@@ -14,17 +14,17 @@ class ServoCtrl {
   bool track(float pitch, float yaw);
   float targetPitch() const { return pitchDeg_; }
   float targetYaw() const { return yawDeg_; }
-  int pitchCommand() const { return pitchTarget_; }
-  int pitchOutput() const { return pitchOutput_; }
-  int yawCommand() const { return yawTarget_; }
+  float pitchCommand() const { return pitchTarget_; }
+  float pitchOutput() const { return pitchOutput_; }
+  float yawCommand() const { return yawTarget_; }
 
  private:
   void setPitch(int command, uint32_t now);
   void setYaw(int command);
   void write(int pin, int command);
   bool ready_ = false, approach_ = false;
-  int pitchTarget_ = Config::PitchCenter, pitchOutput_ = Config::PitchCenter;
-  int yawTarget_ = Config::YawCenter;
+  float pitchTarget_ = Config::PitchCenter, pitchOutput_ = Config::PitchCenter;
+  float yawTarget_ = Config::YawCenter;
   float pitchDeg_ = 0, yawDeg_ = 0;
   uint32_t approachStart_ = 0;
 };
