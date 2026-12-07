@@ -174,3 +174,12 @@ arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware
 - Windows 專案 .venv 以 Matplotlib Agg 執行 `python -B -m pytest -q`，71 項通過。ESP32 Dev Module／Arduino-ESP32 core 3.3.12 執行 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware` 成功，Flash 319,547 bytes（24%）、全域 RAM 24,008 bytes（7%）。本機只偵測到藍牙 COM 埠，未燒錄，待實機比較 TIMING 與零掉包。
 
 PWM 慢呼叫診斷分別記錄各軸單次 ledcWrite、整段 flushPwm、三個慢呼叫門檻與最慢一次的軸和 duty。ESP32 Dev Module／Arduino-ESP32 core 3.3.12 執行 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware` 成功，Flash 320,027 bytes（24%）、全域 RAM 24,040 bytes（7%）。本次未燒錄。
+
+
+## 手持遙控 V1（remote-control 分支）
+
+- 主板預設關閉。ESP-NOW callback 只驗證及複製快照，主迴圈處理 deadman、角度與連線保護。有線 Wire1 連續讀取由獨立工作處理。S2 Mini 預設 TEST，Python 遙控監看與既有 autotest／flight 分開。
+- ESP32 Dev Module／Arduino-ESP32 core 3.3.12 使用 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware`。開啟遙控編譯成功，Flash 935,295 bytes、全域 RAM 47,788 bytes。另加 `--build-property compiler.cpp.extra_flags=-DENABLE_REMOTE=0` 編譯成功，Flash 320,075 bytes、全域 RAM 24,040 bytes。
+- LOLIN S2 Mini 使用 `arduino-cli compile --fqbn esp32:esp32:lolin_s2_mini:CDCOnBoot=default firmware/remote_s2mini` 成功，Flash 905,531 bytes、全域 RAM 74,572 bytes。
+- Windows 專案 .venv、Matplotlib Agg，以 `python -B -m pytest -q` 執行 84 項通過，含原有 71 項及 FakeDevice 遙控斷線、重按與 CSV／報告回歸。C++ 編譯斷言另驗證封包格式、deadman、200 ms 邊界、死區與相對角度限制。
+- 本次未燒錄或實機驗證。待測無線 TEST、斷線復連、距離與 RSSI、遙控 ON／OFF 取樣率比較、有線與 IMU。

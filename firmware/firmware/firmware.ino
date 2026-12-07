@@ -1,4 +1,5 @@
 #include "protocol.h"
+#include "remote_input.h"
 
 ServoCtrl servo;
 ImuMpu6050 imu;
@@ -53,5 +54,8 @@ void loop() {
   const uint32_t pollStart = micros();
   protocol.poll(millis(), servo, imu, attitude);
   protocol.recordPollTiming(micros() - pollStart);
+#if ENABLE_REMOTE
+  remoteInput.update(servo, imu.ready() && !attitude.busy());
+#endif
   servo.update(millis());
 }

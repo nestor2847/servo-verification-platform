@@ -1,7 +1,20 @@
 #pragma once
 #include <Arduino.h>
 
+#ifndef ENABLE_REMOTE
+#define ENABLE_REMOTE 1
+#endif
+#if ENABLE_REMOTE
+#include "../remote_packet.h"
+#endif
+
 namespace Config {
+constexpr bool EnableRemote = ENABLE_REMOTE;
+#if ENABLE_REMOTE
+constexpr uint8_t REMOTE_CHANNEL = RemoteWire::Channel;
+constexpr uint8_t REMOTE_PEER_MAC[6] = {};  // 全零：鎖定第一個合法來源。
+constexpr int REMOTE_PITCH_SIGN = 1, REMOTE_ROLL_SIGN = 1;
+#endif
 constexpr int YawPin = 18, PitchPin = 19, SdaPin = 21, SclPin = 22;
 constexpr int PitchCenter = 90, YawCenter = 115;
 constexpr int YAW_SIGN = -1, GYRO_PITCH_SIGN = -1, GYRO_ROLL_SIGN = 1;

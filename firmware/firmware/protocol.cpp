@@ -1,4 +1,5 @@
 #include "protocol.h"
+#include "remote_input.h"
 #include <ctype.h>
 #include <errno.h>
 #include <math.h>
@@ -58,6 +59,12 @@ void Protocol::command(uint32_t now, ServoCtrl& servo, const ImuMpu6050& imu, At
   const char* value = strtok_r(nullptr, " \t", &state);
   const char* extra = strtok_r(nullptr, " \t", &state);
   if (!verb) return;
+#if ENABLE_REMOTE
+  if (remoteInput.command(servo, verb, arg, value, extra)) {
+    if (remoteInput.enabled()) tracking_ = false;
+    return;
+  }
+#endif
 
   if (strcmp(verb, "TIMING") == 0 && !value) {
     if (arg && strcmp(arg, "RESET") == 0) {
@@ -94,11 +101,15 @@ void Protocol::command(uint32_t now, ServoCtrl& servo, const ImuMpu6050& imu, At
     }
   }
   if (!arg && strcmp(verb, "STATUS") == 0) {
-    Serial.printf("OK STATUS P=%.2f Y=%.2f SERVO_P=%.6g OUT_P=%.6g SERVO_Y=%.6g IMU=%s WHO_AM_I=0x%02X ZERO=%s pitch0=%.2f roll0=%.2f gyroBias=%.2f,%.2f,%.2f BACKLASH=%.3f\n",
+    Serial.printf("OK STATUS P=%.2f Y=%.2f SERVO_P=%.6g OUT_P=%.6g SERVO_Y=%.6g IMU=%s WHO_AM_I=0x%02X ZERO=%s pitch0=%.2f roll0=%.2f gyroBias=%.2f,%.2f,%.2f BACKLASH=%.3f",
                   servo.targetPitch(), servo.targetYaw(), servo.pitchCommand(), servo.pitchOutput(),
                   servo.yawCommand(), imu.ready() ? "OK" : "ERR", unsigned(imu.whoAmI()),
                   attitude.busy() ? "BUSY" : attitude.zeroed() ? "YES" : "NO",
                   attitude.pitch0(), attitude.roll0(), attitude.biasX(), attitude.biasY(), attitude.biasZ(), servo.backlash());
+#if ENABLE_REMOTE
+    remoteInput.status();
+#endif
+    Serial.print('\n');
     return;
   }
   if (strcmp(verb, "BACKLASH") == 0 && arg && !value) {

@@ -53,3 +53,36 @@ Yaw 比例暫採 0.48°／命令度，取自陀螺儀積分推估，仍需外部
 
 
 TRACK 抬頭補償預設 8°，方向反轉時以 300 ms 線性加減。比較 monitor 與 flight 的取樣率時，可在 monitor 輸入 `TIMING` 查看從上電或上次 TIMING RESET 起的各階段最大耗時，以及累計跳過時槽和傳送失敗。可先送 TIMING RESET 清零，再測量同一趟。韌體以同步方式送出遙測，優先保留已取得的資料。Ctrl+C 會讓 GUI 在安全點退出，連線模式會嘗試送 STREAM OFF、HOME，關閉序列埠並印出資料摘要。
+
+
+## 手持遙控 V1｜桌上型雲台
+
+遙控由 ESP32 主板執行。主板開機為 REMOTE OFF，只有收到 REMOTE ON 才啟動指定來源。監看工具獨立於 autotest／flight。
+
+```powershell
+.venv\Scripts\python.exe uav_remote.py --port COM5
+.venv\Scripts\python.exe uav_remote.py --port COM5 --wired
+```
+
+主板串列指令支援 REMOTE ON［ESPNOW／WIRED］、REMOTE OFF、STATUS。任何 HOME、ANGLE、RAW 或 TRACK 指令先接管並關閉遙控。監看視窗可用 Esc 或 Ctrl+C 結束，會送 REMOTE OFF、停串流、回 HOME。輸出儲存於 Git 忽略的 logs/remote_*。無線與有線使用相同的 deadman、相對角度及行程限制。
+
+### 板卡與接線
+
+| 裝置 | SDA | SCL | 按鈕接 GND |
+| --- | --- | --- | --- |
+| LOLIN S2 Mini（無線遙控） | GPIO33 | GPIO35 | GPIO16 |
+| 主板 ESP32（有線備案，Wire1） | GPIO25 | GPIO26 | GPIO27 |
+
+GY-521 使用 3.3 V／GND，AD0 使用預設 0x68。S2 Mini 板載 LED 為 GPIO15。S2 Mini 使用 USB 或行動電源供電，預設 MODE TEST，不需感測器或按鈕。零件備齊後在 S2 Mini 的 115200 baud USB 序列埠輸入 MODE IMU；MODE TEST 可切回模擬。可按下按鈕後小幅抬起前端或往右傾斜確認方向，必要時修改主板 REMOTE_PITCH_SIGN／REMOTE_ROLL_SIGN。
+
+ESP-NOW 兩端預設頻道 1，主板會鎖定第一個合法 MAC，或以 REMOTE_PEER_MAC 指定。配對只比對來源地址，廣播封包未加密。RX_LOSS 是接收序號缺口的估計值，包含主迴圈來不及取出的快照；超過斷線門檻重新接收時使用新序號基準。STATUS 另提供 TEST，讓 Python 保留規格的 $R 封包格式。
+
+### 燒錄與上機確認
+
+1. 主板用 Arduino IDE 選 ESP32 Dev Module，開啟 firmware/firmware/firmware.ino。S2 Mini 另開 firmware/remote_s2mini/remote_s2mini.ino，選 LOLIN S2 Mini 並將 USB CDC On Boot 設為 Enabled。兩板各選自己的序列埠，使用 Arduino-ESP32 3.3.12。S2 Mini 若無法進入燒錄，按住 0，按一下 RST，再放開 0，選重新出現的埠上傳。
+2. 固定桌上型雲台，先保持 S2 Mini 斷電，再啟動 Python 監看。主板應顯示 LINK LOST、雲台保持不動。開啟 S2 Mini 後應顯示 LINK OK／TEST。測試模式需先經歷一次 2 秒的放開期，之後才會在按住的 8 秒區間控制。
+3. 控制中拔掉 S2 Mini 電源，確認逾時停住並記錄 WARN REMOTE LINK。重新上電確認不會沿用上一次手勢，待下一個放開後的按下才恢復。
+4. 分別在約 1 m、3 m 記錄 RSSI 與漏包率。使用 TIMING RESET、TIMING 對比遙控 ON／OFF 的耗時與 $D 掉包，並在 REMOTE OFF 後重跑同一組 autotest。
+5. 有線測試在 OFF 後若立即重新打開，可能需等上一輪 Wire1 讀取完成後再送一次 REMOTE ON WIRED。
+
+[手持遙控 V1 規格](docs/REMOTE_SPEC.md)

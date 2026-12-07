@@ -1,0 +1,116 @@
+#include "config.h"
+#include "../remote_hand_imu.h"
+#include <WiFi.h>
+#include <esp_now.h>
+#include <esp_wifi.h>
+#include <string.h>
+
+static const uint8_t broadcast[6] = {255, 255, 255, 255, 255, 255};
+RemoteHand hand;
+bool testMode = DefaultTestMode, imuReady = false, wireOpen = false, radioReady = false;
+uint32_t modeStart = 0, lastSend = 0, lastStatus = 0, accepted = 0, failed = 0, lastProbe = 0;
+uint16_t seq = 0;
+char line[24];
+size_t used = 0;
+bool overflow = false;
+float pitch = 0, roll = 0;
+
+void selectMode(bool test) {
+  testMode = test;
+  modeStart = millis();
+  imuReady = false;
+  if (wireOpen) {
+    Wire.end();
+    wireOpen = false;
+  }
+  if (!testMode) lastProbe = millis() - 1000;
+  Serial.println(testMode ? "OK MODE TEST" : "OK MODE IMU");
+}
+
+void pollMode() {
+  for (int i = 0; i < 32 && Serial.available(); ++i) {
+    const int c = Serial.read();
+    if (c == '\n' || c == '\r') {
+      line[used] = '\0';
+      if (!overflow && strcmp(line, "MODE TEST") == 0) selectMode(true);
+      else if (!overflow && strcmp(line, "MODE IMU") == 0) selectMode(false);
+      else if (used) Serial.println("ERR MODE");
+      used = 0;
+      overflow = false;
+    } else if (used < sizeof(line) - 1) {
+      line[used++] = (c >= 'a' && c <= 'z') ? char(c - 'a' + 'A') : char(c);
+    } else {
+      overflow = true;
+    }
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(LED_BUILTIN, OUTPUT);
+  digitalWrite(LED_BUILTIN, LOW);
+  WiFi.persistent(false);
+  WiFi.setAutoReconnect(false);
+  const bool station = WiFi.mode(WIFI_STA);
+  WiFi.disconnect(false, false);
+  if (station && esp_wifi_set_channel(REMOTE_CHANNEL, WIFI_SECOND_CHAN_NONE) == ESP_OK &&
+      esp_now_init() == ESP_OK) {
+    esp_now_peer_info_t peer = {};
+    memcpy(peer.peer_addr, broadcast, sizeof(broadcast));
+    peer.channel = REMOTE_CHANNEL;
+    peer.ifidx = WIFI_IF_STA;
+    radioReady = esp_now_add_peer(&peer) == ESP_OK;
+    if (!radioReady) esp_now_deinit();
+  }
+  if (!radioReady) Serial.println("ERR ESPNOW");
+  selectMode(DefaultTestMode);
+}
+
+void loop() {
+  pollMode();
+  const uint32_t now = millis();
+  if (now - lastSend < RemoteWire::PeriodMs) return;
+  lastSend = now;
+  bool pressed = false, valid = false;
+  if (testMode) {
+    const float seconds = (now - modeStart) * 0.001f;
+    pitch = 15 * sinf(TWO_PI * 0.2f * seconds);
+    roll = 20 * sinf(TWO_PI * 0.1f * seconds);
+    pressed = (now - modeStart) % 10000 < 8000;
+    valid = true;
+  } else {
+    if (!imuReady && now - lastProbe >= 1000) {
+      lastProbe = now;
+      if (!wireOpen) wireOpen = Wire.begin(HandSda, HandScl, 100000);
+      if (wireOpen) {
+        Wire.setTimeOut(10);
+        imuReady = hand.begin(Wire, HandButton);
+      }
+    }
+    if (imuReady) {
+      valid = hand.sample(now);
+      imuReady = valid;
+      if (valid) {
+        pitch = hand.pitch();
+        roll = hand.roll();
+        pressed = hand.button();
+      }
+    }
+    if (!valid) pitch = roll = 0;
+  }
+  const uint8_t flags = (pressed ? RemoteWire::Button : 0) | (valid ? RemoteWire::SensorOK : 0) |
+                        (testMode ? RemoteWire::Test : 0);
+  const RemoteWire::Packet packet{RemoteWire::Magic, RemoteWire::Version, flags, seq++,
+                                  int16_t(lroundf(pitch * 100)), int16_t(lroundf(roll * 100))};
+  if (radioReady && esp_now_send(broadcast, reinterpret_cast<const uint8_t*>(&packet), sizeof(packet)) == ESP_OK) {
+    ++accepted;
+  } else {
+    ++failed;
+  }
+  digitalWrite(LED_BUILTIN, radioReady && ((now / 250) % 2));
+  if (now - lastStatus >= 1000) {
+    lastStatus = now;
+    Serial.printf("MODE=%s TX=%lu ERR=%lu P=%.2f R=%.2f SENSOR=%s\n", testMode ? "TEST" : "IMU",
+                  (unsigned long)accepted, (unsigned long)failed, pitch, roll, valid ? "OK" : "ERR");
+  }
+}

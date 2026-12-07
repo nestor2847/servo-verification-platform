@@ -1,0 +1,254 @@
+#include "remote_input.h"
+#if ENABLE_REMOTE
+#include "remote_logic.h"
+#include "../remote_hand_imu.h"
+#include <WiFi.h>
+#include <esp_now.h>
+#include <esp_wifi.h>
+#include <esp_timer.h>
+#include <atomic>
+#include <string.h>
+
+using namespace RemoteWire;
+RemoteInput remoteInput;
+
+namespace {
+struct Snapshot {
+  Packet packet;
+  uint32_t stamp;
+  int rssi;
+  bool wiredFault;
+};
+
+portMUX_TYPE mailboxLock = portMUX_INITIALIZER_UNLOCKED;
+Snapshot mailbox{};
+bool pending = false, receiveRadio = false, peerLocked = false;
+uint8_t peer[6]{};
+std::atomic<bool> wiredRunning{false}, wiredStop{false};
+
+uint32_t clockMs() { return uint32_t(esp_timer_get_time() / 1000); }
+
+void radioReceive(const esp_now_recv_info_t* info, const uint8_t* bytes, int length) {
+  if (!info || !info->src_addr || !bytes || length != sizeof(Packet)) return;
+  Packet packet;
+  memcpy(&packet, bytes, sizeof(packet));
+  if (!validPacket(packet, length)) return;
+  const Snapshot incoming{packet, clockMs(), info->rx_ctrl ? info->rx_ctrl->rssi : 0, false};
+  // Wi-Fi callback 只過濾來源及更新快照。無序列埠、伺服、I2C 或阻塞呼叫。
+  portENTER_CRITICAL(&mailboxLock);
+  if (receiveRadio && (!peerLocked || memcmp(peer, info->src_addr, sizeof(peer)) == 0)) {
+    if (!peerLocked) {
+      memcpy(peer, info->src_addr, sizeof(peer));
+      peerLocked = true;
+    }
+    mailbox = incoming;
+    pending = true;
+  }
+  portEXIT_CRITICAL(&mailboxLock);
+}
+
+bool take(Snapshot& out) {
+  portENTER_CRITICAL(&mailboxLock);
+  const bool available = pending;
+  if (available) {
+    out = mailbox;
+    pending = false;
+  }
+  portEXIT_CRITICAL(&mailboxLock);
+  return available;
+}
+
+RemoteHand wiredHand;
+void wiredTask(void*) {
+  uint16_t seq = 0;
+  uint8_t failures = 0;
+  TickType_t tick = xTaskGetTickCount();
+  while (!wiredStop.load()) {
+    const bool ok = wiredHand.sample(clockMs());
+    failures = ok ? 0 : min(uint8_t(5), uint8_t(failures + 1));
+    const uint8_t flags = (ok ? SensorOK : 0) | (wiredHand.button() ? Button : 0);
+    Snapshot sample{{Magic, Version, flags, seq++,
+                     int16_t(lroundf(wiredHand.pitch() * 100)),
+                     int16_t(lroundf(wiredHand.roll() * 100))}, clockMs(), 0, failures >= 5};
+    portENTER_CRITICAL(&mailboxLock);
+    mailbox = sample;
+    pending = true;
+    portEXIT_CRITICAL(&mailboxLock);
+    // 通訊逾時後重新排程，不為補齊錯過的時槽而連續讀取。
+    if (xTaskGetTickCount() - tick > pdMS_TO_TICKS(PeriodMs)) tick = xTaskGetTickCount();
+    vTaskDelayUntil(&tick, pdMS_TO_TICKS(PeriodMs));
+  }
+  Wire1.end();
+  wiredRunning.store(false);
+  vTaskDelete(nullptr);
+}
+
+bool startWired() {
+  if (wiredRunning.load() || !Wire1.begin(25, 26, 100000)) return false;
+  Wire1.setTimeOut(50);
+  if (!wiredHand.begin(Wire1, 27)) {
+    Wire1.end();
+    return false;
+  }
+  wiredStop.store(false);
+  wiredRunning.store(true);
+  if (xTaskCreatePinnedToCore(wiredTask, "remote-wired", 3072, nullptr, 1, nullptr,
+                              portNUM_PROCESSORS > 1 ? 1 - xPortGetCoreID() : 0) == pdPASS) return true;
+  Wire1.end();
+  wiredRunning.store(false);
+  return false;
+}
+
+bool startRadio() {
+  WiFi.persistent(false);
+  WiFi.setAutoReconnect(false);
+  if (!WiFi.mode(WIFI_STA)) return false;
+  WiFi.disconnect(false, false);
+  if (esp_wifi_set_channel(Config::REMOTE_CHANNEL, WIFI_SECOND_CHAN_NONE) != ESP_OK ||
+      esp_now_init() != ESP_OK) {
+    WiFi.mode(WIFI_OFF);
+    return false;
+  }
+  portENTER_CRITICAL(&mailboxLock);
+  memcpy(peer, Config::REMOTE_PEER_MAC, sizeof(peer));
+  peerLocked = false;
+  for (uint8_t byte : peer) peerLocked |= byte != 0;
+  pending = false;
+  receiveRadio = true;
+  portEXIT_CRITICAL(&mailboxLock);
+  if (esp_now_register_recv_cb(radioReceive) == ESP_OK) return true;
+  portENTER_CRITICAL(&mailboxLock);
+  receiveRadio = false;
+  portEXIT_CRITICAL(&mailboxLock);
+  esp_now_deinit();
+  WiFi.mode(WIFI_OFF);
+  return false;
+}
+}
+
+bool RemoteInput::start(Source source) {
+  // OFF 與上一個有線工作結束後才重用郵箱，避免舊快照混進新來源。
+  if (wiredRunning.load()) return false;
+  portENTER_CRITICAL(&mailboxLock);
+  pending = false;
+  portEXIT_CRITICAL(&mailboxLock);
+  return source == Source::EspNow ? startRadio() : startWired();
+}
+
+void RemoteInput::stop(ServoCtrl& servo) {
+  if (active_) servo.holdTrack(millis());
+  if (!failed_ && source_ == Source::EspNow) {
+    portENTER_CRITICAL(&mailboxLock);
+    receiveRadio = pending = false;
+    portEXIT_CRITICAL(&mailboxLock);
+    esp_now_unregister_recv_cb();
+    esp_now_deinit();
+    WiFi.mode(WIFI_OFF);
+  }
+  if (!failed_ && source_ == Source::Wired) wiredStop.store(true);
+  source_ = Source::Off;
+  active_ = armed_ = link_ = failed_ = false;
+}
+
+bool RemoteInput::command(ServoCtrl& servo, const char* verb, const char* arg, const char* value, const char* extra) {
+  if (strcmp(verb, "REMOTE") != 0) {
+    if (source_ != Source::Off && (!strcmp(verb, "HOME") || !strcmp(verb, "ANGLE") ||
+                                    !strcmp(verb, "RAW") || !strcmp(verb, "TRACK"))) stop(servo);
+    return false;
+  }
+  if (arg && !strcmp(arg, "OFF") && !value) {
+    stop(servo);
+    Serial.println("OK REMOTE OFF");
+  } else if (arg && !strcmp(arg, "ON") && !extra &&
+             (!value || !strcmp(value, "ESPNOW") || !strcmp(value, "WIRED"))) {
+    const Source requested = value && !strcmp(value, "WIRED") ? Source::Wired : Source::EspNow;
+    if (source_ != requested || failed_) {
+      stop(servo);
+      source_ = requested;
+      received_ = lost_ = seqOut_ = 0;
+      seen_ = pressed_ = sensorOK_ = test_ = false;
+      handPitch_ = handRoll_ = 0;
+      rssi_ = 0;
+      lastControl_ = lastOutput_ = clockMs();
+      failed_ = !start(requested);
+      if (!failed_) servo.holdTrack(millis());
+    }
+    if (failed_) Serial.println(requested == Source::EspNow ? "ERR REMOTE ESPNOW" : "ERR REMOTE IMU");
+    else Serial.println(requested == Source::EspNow ? "OK REMOTE ON ESPNOW" : "OK REMOTE ON WIRED");
+  } else {
+    Serial.println("ERR REMOTE COMMAND");
+  }
+  return true;
+}
+
+void RemoteInput::status() const {
+  Serial.printf(" REMOTE=%s SRC=%s LINK=%s RX=%lu RX_LOSS=%lu RSSI=%d TEST=%u",
+                failed_ ? "ERR" : source_ == Source::Off ? "OFF" : "ON",
+                source_ == Source::Wired ? "WIRED" : "ESPNOW", link_ ? "OK" : "LOST",
+                (unsigned long)received_, (unsigned long)lost_, rssi_, unsigned(test_));
+}
+
+void RemoteInput::update(ServoCtrl& servo, bool motionReady) {
+  if (source_ == Source::Off || failed_) return;
+  const uint32_t now = clockMs();
+  bool wasLink = link_;
+  Snapshot sample;
+  if (take(sample)) {
+    const bool startedNewLink = seen_ && !RemoteLogic::linkFresh(sample.stamp, lastRx_);
+    if (startedNewLink) {
+      if (active_) servo.holdTrack(millis());
+      active_ = armed_ = false;
+      if (wasLink) Serial.println(source_ == Source::Wired ? "WARN REMOTE IMU" : "WARN REMOTE LINK");
+      wasLink = false;
+    }
+    const uint16_t delta = uint16_t(sample.packet.seq - lastSeq_);
+    if (seen_ && RemoteLogic::linkFresh(sample.stamp, lastRx_) && delta && delta < 0x8000) lost_ += delta - 1;
+    ++received_;
+    seen_ = true;
+    lastSeq_ = sample.packet.seq;
+    lastRx_ = sample.stamp;
+    rssi_ = sample.rssi;
+    handPitch_ = sample.packet.handPitch / 100.0f;
+    handRoll_ = sample.packet.handRoll / 100.0f;
+    test_ = sample.packet.flags & Test;
+    pressed_ = sample.packet.flags & Button;
+    sensorOK_ = sample.packet.flags & SensorOK;
+    link_ = !sample.wiredFault;
+  }
+  link_ = link_ && seen_ && RemoteLogic::linkFresh(clockMs(), lastRx_);
+  if (wasLink && !link_) Serial.println(source_ == Source::Wired ? "WARN REMOTE IMU" : "WARN REMOTE LINK");
+  const bool valid = link_ && sensorOK_ && motionReady;
+  if (!valid || !pressed_) {
+    if (active_) servo.holdTrack(millis());
+    active_ = false;
+    armed_ = valid;
+  }
+  if (now - lastControl_ >= PeriodMs) {
+    lastControl_ = now;
+    const auto next = RemoteLogic::nextButton({armed_, active_}, link_ && sensorOK_ && motionReady, pressed_);
+    if (next.active && !active_) {
+      zeroPitch_ = handPitch_; zeroRoll_ = handRoll_;
+      startPitch_ = servo.targetPitch(); startYaw_ = servo.targetYaw();
+    }
+    if (active_ && !next.active) servo.holdTrack(millis());
+    armed_ = next.armed;
+    active_ = next.active;
+    if (active_) {
+      const float p = Config::REMOTE_PITCH_SIGN * remainderf(handPitch_ - zeroPitch_, 360);
+      const float y = Config::REMOTE_ROLL_SIGN * remainderf(handRoll_ - zeroRoll_, 360);
+      if (!servo.track(RemoteLogic::relativeTarget(startPitch_, p, Config::PitchMin, Config::PitchMax),
+                       RemoteLogic::relativeTarget(startYaw_, y, Config::YawMin, Config::YawMax), millis())) {
+        servo.holdTrack(millis());
+        active_ = armed_ = false;
+      }
+    }
+  }
+  if (now - lastOutput_ >= 50) {
+    lastOutput_ = now;
+    Serial.printf("$R,%lu,%lu,%c,%.2f,%.2f,%u,%u,%u,%d,%lu\n",
+                  (unsigned long)seqOut_++, (unsigned long)now, source_ == Source::Wired ? 'W' : 'E',
+                  handPitch_, handRoll_, unsigned(pressed_), unsigned(active_), unsigned(link_),
+                  rssi_, (unsigned long)lost_);
+  }
+}
+#endif
