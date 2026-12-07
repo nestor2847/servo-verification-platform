@@ -9,7 +9,7 @@ uint32_t lastSlotUs;
 void setup() {
   Serial.begin(Config::Baud);
   const uint32_t now = millis();
-  if (!servo.begin(now)) Serial.println("ERR SERVO");
+  if (!servo.begin()) Serial.println("ERR SERVO");
   if (!imu.begin(now)) Serial.println("ERR IMU");
   else if (servo.ready()) attitude.requestZero();
   lastSlotUs = micros();
@@ -17,14 +17,17 @@ void setup() {
 
 void loop() {
   const uint32_t nowMs = millis();
-  servo.update(nowMs);
   const uint32_t nowUs = micros();
   const uint32_t elapsed = nowUs - lastSlotUs;
   if (elapsed >= Config::SampleUs) {
     // 維持 100 Hz 排程相位；逾期時跳過過期時槽，不集中補讀舊資料。
-    lastSlotUs += (elapsed / Config::SampleUs) * Config::SampleUs;
+    const uint32_t slots = elapsed / Config::SampleUs;
+    lastSlotUs += slots * Config::SampleUs;
     ImuSample sample;
-    switch (imu.poll(nowMs, sample)) {
+    const uint32_t imuStart = micros();
+    const auto result = imu.poll(nowMs, sample);
+    protocol.recordSampleTiming(slots, micros() - imuStart);
+    switch (result) {
       case ImuMpu6050::Result::Sample:
         switch (attitude.update(sample, micros(), millis(), servo.atHome())) {
           case Attitude::Update::Calibrated: Serial.println("OK ZERO"); break;
@@ -35,7 +38,7 @@ void loop() {
         break;
       case ImuMpu6050::Result::Fault:
         Serial.println("ERR IMU");
-        servo.home(millis());
+        servo.home();
         attitude.invalidate();
         imu.recoverBus();
         break;
@@ -47,5 +50,8 @@ void loop() {
         break;
     }
   }
+  const uint32_t pollStart = micros();
   protocol.poll(millis(), servo, imu, attitude);
+  protocol.recordPollTiming(micros() - pollStart);
+  servo.update(millis());
 }

@@ -3,6 +3,7 @@ import argparse
 import csv
 import math
 import queue
+import signal
 import statistics
 import threading
 import time
@@ -42,7 +43,7 @@ class Sample:
 def parse_line(line, pc_time=0.0):
     """解析資料或控制回應。無效資料列拋出 ValueError，其他診斷文字略過。"""
     line = line.strip()
-    if line.startswith(("OK ", "ERR ")) or line in ("OK", "ERR"):
+    if line.startswith(("OK ", "ERR ", "WARN ")) or line in ("OK", "ERR"):
         return line
     parts = line.split(",")
     if parts[0] != "$D":
@@ -161,13 +162,14 @@ class SerialDevice:
 
 
 class Session:
-    def __init__(self, device, output, label):
+    def __init__(self, device, output, label, *, interrupt=None):
         self.device = device
         self.output = output
         self.label = label
         self.samples = []
         self.quality = Quality()
         self.cancelled = threading.Event()
+        self.interrupt = interrupt
         self.progress = ""
         self.zero_completions = 0
         self.start = datetime.now().astimezone()
@@ -183,7 +185,7 @@ class Session:
         return self.device.now() - self.origin
 
     def receive(self, timeout):
-        if self.cancelled.is_set():
+        if self.cancelled.is_set() or interrupted(self.interrupt):
             raise KeyboardInterrupt
         item = self.device.read(timeout)
         return self.record(item) if item is not None else None
@@ -290,6 +292,14 @@ class Session:
                     return value
         raise TimeoutError(f"等待指令回應逾時：{text}")
 
+    def send_track(self, pitch, yaw):
+        # TRACK 成功沒有 ACK；接收與檢查錯誤由飛行迴圈處理。
+        self.send_unacknowledged(f"TRACK {pitch:.3f} {yaw:.3f}")
+
+    def send_unacknowledged(self, text):
+        self.events.writerow((self.now(), "command", text))
+        self.device.write(text)
+
     def require(self, text):
         response = self.send_command(text)
         if response.startswith("ERR"):
@@ -298,17 +308,21 @@ class Session:
 
     def close(self):
         self.cancelled.clear()
+        aborting = interrupted(self.interrupt)
+        self.interrupt = None  # 清理指令仍需接收 ACK，不再中斷序列埠清理。
         try:
             for text in ("STREAM OFF", "HOME"):
                 try:
                     self.require(text)
                 except (OSError, TimeoutError, RuntimeError, ValueError) as exc:
-                    print(f"清理指令 {text} 未確認：{exc}")
+                    if not aborting:
+                        print(f"清理指令 {text} 未確認：{exc}")
             # 留一個讀取逾時讓尾端資料進入佇列；關埠並結束讀取執行緒後再清空。
             for _ in self.until(self.now() + 0.15):
                 pass
         except (OSError, ValueError) as exc:
-            print(f"序列埠清理時讀取失敗：{exc}")
+            if not aborting:
+                print(f"序列埠清理時讀取失敗：{exc}")
         finally:
             try:
                 self.device.close()
@@ -590,7 +604,7 @@ def report_yawtest(session, args, status, measurement):
     return not failures
 
 def display(samples, *, live=False, replay=False, tick=None, hardware=False, progress=None,
-            quality=None, speed=1.0):
+            quality=None, speed=1.0, flight_keys=None, key_help="", interrupt=None):
     import matplotlib.pyplot as plt
     from uav_liveview_v8 import HISTORY_SECONDS, UPDATE_MS, LiveView, ReplayTimeline
 
@@ -602,9 +616,22 @@ def display(samples, *, live=False, replay=False, tick=None, hardware=False, pro
         title = "V8 | HARDWARE（實測）" if hardware else "V8 | SIMULATION（模擬）"
         timeline = None
         quality = quality if quality is not None else Quality()
+    if flight_keys is not None:
+        title = "V8 | FLIGHT（實測）" if hardware else "V8 | FLIGHT（模擬）"
     figure = plt.figure(figsize=(13, 7.5))
     canvas = figure.canvas
-    view = LiveView(figure, title, blit=True)
+    view = LiveView(figure, title, blit=True, key_help=key_help)
+    if flight_keys is not None:
+        # 飛行按鍵由本模式接管，避免 S、H、R 同時觸發工具列快捷鍵。
+        canvas.mpl_disconnect(canvas.manager.key_press_handler_id)
+
+        def post_key(event, pressed):
+            if event.key:
+                key = event.key.lower()
+                flight_keys.put((" " if key == "space" else key, pressed))
+
+        canvas.mpl_connect("key_press_event", lambda event: post_key(event, True))
+        canvas.mpl_connect("key_release_event", lambda event: post_key(event, False))
     consumed = 0
     errors = []
 
@@ -612,6 +639,14 @@ def display(samples, *, live=False, replay=False, tick=None, hardware=False, pro
         nonlocal consumed
         # Tk 匯出圖片或銷毀視窗時可能暫時換掉畫布，此時略過重繪。
         if figure.canvas is not canvas or canvas.is_saving():
+            return
+        if interrupted(interrupt):
+            timer.stop()
+            quit_loop = getattr(getattr(canvas.manager, "window", None), "quit", None)
+            if callable(quit_loop):
+                quit_loop()  # Tk 先離開 mainloop，回到 Python 再銷毀畫布。
+            else:
+                plt.close(figure)
             return
         frame_started = time.monotonic()
         if tick:
@@ -652,10 +687,20 @@ def display(samples, *, live=False, replay=False, tick=None, hardware=False, pro
         plt.show()
         if errors:
             raise errors[0]
+    except Exception as exc:
+        if not tk_interrupt_error(exc, interrupt):
+            raise
     finally:
         timer.stop()
-        plt.close(figure)
-        print(f"畫面更新率 {view.frame_rate:.2f} Hz（{view.frame_count} 幀）")
+        try:
+            plt.close(figure)
+        except Exception as exc:
+            if not tk_interrupt_error(exc, interrupt):
+                raise
+        if not interrupted(interrupt):
+            print(f"畫面更新率 {view.frame_rate:.2f} Hz（{view.frame_count} 幀）")
+    if interrupted(interrupt):
+        raise KeyboardInterrupt
 
 
 def live_autotest(session, args):
@@ -668,12 +713,46 @@ def live_autotest(session, args):
         try:
             display(session.samples, live=True, hardware=session.label == "實測",
                     tick=lambda: not measurement.done(), progress=lambda: session.progress,
-                    quality=session.quality)
+                    quality=session.quality, interrupt=session.interrupt)
         finally:
             if not measurement.done():
                 session.cancelled.set()
         return measurement.result()
 
+
+
+def flight(session, scenario):
+    from concurrent.futures import ThreadPoolExecutor
+    from uav_flight_v8 import KEY_HELP, run_motion
+
+    keys = queue.Queue()
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        measurement = worker.submit(run_motion, session, scenario, keys)
+        try:
+            display(session.samples, live=True, hardware=session.label == "實測",
+                    tick=lambda: not measurement.done(), progress=lambda: session.progress,
+                    quality=session.quality, flight_keys=keys,
+                    key_help="Space／Esc 結束並回 HOME" if scenario else KEY_HELP,
+                    interrupt=session.interrupt)
+        finally:
+            if not measurement.done():
+                # 關閉視窗走正常清理路徑，停止 TRACK 並送 HOME。
+                keys.put(("escape", True))
+        return measurement.result()
+
+
+
+def monitor_command(session, text):
+    text = " ".join(text.upper().split())
+    if not text:
+        return None
+    if text.split(maxsplit=1)[0] == "TRACK":
+        session.send_unacknowledged(text)
+        return None
+    try:
+        return session.send_command(text)
+    except TimeoutError as exc:
+        return f"警告：{exc}"
 
 def monitor(session):
     commands = queue.Queue()
@@ -697,9 +776,15 @@ def monitor(session):
                 try:
                     text = commands.get_nowait()
                 except queue.Empty:
-                    session.receive(0.05)
+                    response = session.receive(0.05)
+                    if isinstance(response, str) and response.startswith(("ERR", "WARN")):
+                        results.put(response)
                 else:
-                    results.put(session.send_command(text))
+                    response = monitor_command(session, text)
+                    if response is not None:
+                        results.put(response)
+        except KeyboardInterrupt:
+            return
         except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
             results.put(exc)
 
@@ -718,14 +803,14 @@ def monitor(session):
     worker.start()
     try:
         display(session.samples, live=True, tick=gui_service, hardware=session.label == "實測",
-                quality=session.quality)
+                quality=session.quality, interrupt=session.interrupt)
     finally:
         halt.set()
         worker.join()
     return True
 
 
-def replay(path, output_root, speed=1.0):
+def replay(path, output_root, speed=1.0, *, interrupt=None):
     quality = Quality()
     samples = []
     with path.open(encoding="utf-8-sig", newline="") as stream:
@@ -733,6 +818,9 @@ def replay(path, output_root, speed=1.0):
         if reader.fieldnames != list(RAW_FIELDS):
             raise ValueError("raw.csv 標題與 V8 欄位不符")
         for row in reader:
+            if interrupted(interrupt):
+                print(quality.summary())
+                raise KeyboardInterrupt
             quality.total_lines += 1
             try:
                 stamp = float(row["pc_time"])
@@ -754,14 +842,14 @@ def replay(path, output_root, speed=1.0):
         writer.writerows((s.pc_time, *(getattr(s, field) for field in FIELDS)) for s in samples)
     with (output / "events.csv").open("x", encoding="utf-8", newline="") as stream:
         csv.writer(stream).writerow(("pc_time", "event", "text"))
-    display(samples, replay=True, speed=speed)
+    display(samples, replay=True, speed=speed, interrupt=interrupt)
     return True
 
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="V8 雲台實測監看及自動驗證")
     sub = parser.add_subparsers(dest="mode", required=True)
-    for name in ("monitor", "autotest", "yawtest", "replay"):
+    for name in ("monitor", "autotest", "yawtest", "replay", "flight"):
         command = sub.add_parser(name)
         command.add_argument("--baud", type=int, default=BAUD)
         command.add_argument("--out", type=Path, default=Path("logs"))
@@ -770,6 +858,10 @@ def parse_args(argv=None):
             command.add_argument("--speed", type=float, default=1.0)
         else:
             command.add_argument("--port", required=True)
+        if name == "flight":
+            controls = command.add_mutually_exclusive_group(required=True)
+            controls.add_argument("--scenario", type=Path)
+            controls.add_argument("--interactive", action="store_true")
         if name in ("autotest", "yawtest"):
             command.add_argument("--max-drop-rate", type=float, default=0.1, help="百分比，預設 0.1")
         if name == "autotest":
@@ -796,20 +888,25 @@ def parse_args(argv=None):
     return args
 
 
-def run(args, device_factory=SerialDevice, *, label="實測"):
+def run(args, device_factory=SerialDevice, *, label="實測", interrupt=None):
     if args.mode == "replay":
-        return replay(args.csv, args.out, args.speed)
+        return replay(args.csv, args.out, args.speed, interrupt=interrupt)
+    scenario = None
+    if args.mode == "flight" and args.scenario is not None:
+        from uav_flight_v8 import load_scenario
+
+        scenario = load_scenario(args.scenario)
     output = run_directory(args.out, args.mode)
     if label == "實測":
         print("連線中，正在確認 ESP32 的零點校正狀態，請勿觸碰雲台")
     device = device_factory(args.port, args.baud)
     try:
-        session = Session(device, output, label)
+        session = Session(device, output, label, interrupt=interrupt)
     except BaseException:
         device.close()
         raise
     try:
-        status = session.wait_ready(recalibrate=args.mode == "autotest")
+        status = session.wait_ready(recalibrate=args.mode in ("autotest", "flight"))
         if args.mode == "monitor":
             print("如雲台曾被移動，請在 HOME 後輸入 ZERO")
         session.require("STREAM ON")
@@ -817,27 +914,57 @@ def run(args, device_factory=SerialDevice, *, label="實測"):
             return monitor(session)
         if args.mode == "autotest":
             measurement = live_autotest(session, args) if args.live else autotest(session, args)
+        elif args.mode == "flight":
+            measurement = flight(session, scenario)
         else:
             measurement = yawtest(session)
     finally:
-        session.close()
-        print(session.quality.summary())
+        try:
+            session.close()
+        except (OSError, ValueError):
+            if not interrupted(interrupt):
+                raise
+        finally:
+            print(session.quality.summary())
+
+    if interrupted(interrupt):
+        raise KeyboardInterrupt
 
     # CSV 和序列埠都已關閉，報告與終端機讀取同一份最終統計。
     if args.mode == "autotest":
         return report_autotest(session, args, status, measurement)
+    if args.mode == "flight":
+        from uav_flight_v8 import report_flight
+
+        return report_flight(session, scenario, measurement, status)
     return report_yawtest(session, args, status, measurement)
 
 
+def interrupted(event):
+    return event is not None and event.is_set()
+
+
+def tk_interrupt_error(exc, event):
+    return interrupted(event) and type(exc).__module__ == "_tkinter" and type(exc).__name__ == "TclError"
+
+
 def main(argv=None):
+    interrupt = threading.Event()
+    old_handler = signal.signal(signal.SIGINT, lambda *_: interrupt.set())
     try:
-        return 0 if run(parse_args(argv)) else 1
+        # 不讓 SIGINT 直接打斷 Tk 繪圖；工作迴圈和 GUI 定時器在安全點結束。
+        success = run(parse_args(argv), interrupt=interrupt)
+        if interrupted(interrupt):
+            raise KeyboardInterrupt
+        return 0 if success else 1
     except KeyboardInterrupt:
-        print("已中止。")
+        print("已中止")
         return 130
     except (OSError, ValueError, TimeoutError, RuntimeError) as exc:
         print(f"V8 失敗：{exc}")
         return 2
+    finally:
+        signal.signal(signal.SIGINT, old_handler)
 
 
 if __name__ == "__main__":

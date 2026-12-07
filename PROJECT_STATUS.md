@@ -126,3 +126,51 @@ arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware
 - 使用者實測：τ 從 0.5 s 調為 0.2 s 後，已校正組最長穩定時間從 2.85 s 降至 2.28 s，結果 PASS。另兩次 0° 誤差為 +1.25° 與 +0.11°，懷疑 HOME 到達方向受遲滯影響。
 - autotest（含 compare）校正前依序送 ANGLE P 30、等 1.5 秒、HOME、等 2 秒、ZERO。固定到達路徑是否改善零點重複性，仍待使用者實機複測。
 - Windows 專案 .venv 以 Matplotlib Agg 執行 `python -B -m pytest -q`，48 項通過。ESP32 Dev Module 以 Arduino-ESP32 core 3.3.12 執行 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware`，成功，Flash 316,995 bytes（24%）、全域 RAM 23,880 bytes（7%）。
+
+
+## V8 飛行姿態展示（flight-sim 分支）
+
+- 韌體新增 TRACK，支援雙軸直接追蹤與逾時保位。Python flight 支援 24 秒劇本、鍵盤控制、LiveView 與 Pitch 動態追蹤報告。適用於桌上型雙軸雲台的姿態展示。
+- Windows 專案 .venv 使用 Python 3.12.10、pytest 9.2.0 與 Matplotlib Agg 執行 `python -B -m pytest -q`，62 項通過，含原有 48 項。ESP32 Dev Module 使用 Arduino-ESP32 core 3.3.12 執行 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware`，Flash 317,551 bytes（24%）、全域 RAM 23,880 bytes（7%）。
+- FakeDevice／TkAgg 完成預設劇本，601 筆 TRACK、100 Hz 串流、零掉包，畫面 14.73 Hz。Pitch RMSE 0.497°、最大絕對誤差 3.001°、互相關延遲 40 ms，皆為模擬。
+- 待實機驗證劇本平順度、Pitch 動態誤差與延遲、鍵盤各鍵方向與反應、通訊中斷看門狗及長時間掉包。正常結束送 HOME。
+
+
+### TRACK 浮點 PWM 修正
+
+- 使用者實機觀察到 TRACK 連續追蹤卡頓。TRACK 改為保留浮點命令及微秒脈寬，到 16-bit duty 才量化，標稱解析度約 0.029°／duty。ANGLE／RAW 沿用原整數路徑。
+- 專案 .venv 使用 Matplotlib Agg 執行 `python -B -m pytest -q`，63 項通過。ESP32 Dev Module 使用 Arduino-ESP32 core 3.3.12 執行 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware` 成功。Flash 317,803 bytes（24%），全域 RAM 23,880 bytes（7%）。編譯檢查兩軸 duty 細分、500～2400 µs 脈寬限制和既有 HOME duty。
+- 本次未燒錄。改版後的劇本平順度和實際機構解析度仍待實機驗證。
+
+
+### 飛行實測與 TRACK 間隙補償
+
+- 已封存四組飛行劇本與一組 yawtest。使用者觀察抬頭少約 8～10°，舵盤螺絲鎖緊後一度堵轉過熱，調整後恢復。Yaw 功能測試 PASS、反應皆為 32 ms。詳見 [飛行實測報告](docs/TEST_REPORT_2026-12-06_FLIGHT.md)。
+- TRACK 限抬頭方向補償，預設 8°；可用 BACKLASH 調至 0～15°。cmdP 仍記錄原始目標。Yaw 暫用 0.48°／命令度，待外部量具驗證。
+- Windows 專案 .venv 使用 Matplotlib Agg 執行 `python -B -m pytest -q`，65 項通過。ESP32 Dev Module 以既有 Arduino-ESP32 core 3.3.12 編譯成功，Flash 318,147 bytes（24%）、全域 RAM 23,880 bytes（7%）。新版未燒錄，待實測機構行程、補償效果與 Yaw 回正。
+
+
+### TRACK 補償漸變、取樣隔離與 Ctrl+C（2026-12-07，Perth）
+
+- 12/7 實測 8° 補償的 Pitch RMSE 1.03°、最大誤差 3.36°，低於 7° 補償的 1.18°／5.03°，因此保留預設 8°。兩組補償紀錄分別為 79.26／78.08 Hz、序號連續、裝置最大間隔 37 ms。
+- TRACK 補償改用 300 ms 連續漸變。LEDC 寫入及遙測格式化／UART 寫入已移到背景工作，TIMING 回報各段最長耗時與跳過時槽、傳送丟棄。舊紀錄無逐段耗時，確切阻塞點與新版實機 100 Hz 待驗證。
+- Windows 專案 .venv 使用 Matplotlib Agg 執行 `python -B -m pytest -q`，71 項通過。以 FakeDevice／TkAgg 在 monitor 觸發 SIGINT，正常回報資料摘要及「已中止」，並嘗試送 STREAM OFF、HOME，裝置已關閉。
+- ESP32 Dev Module、Arduino-ESP32 core 3.3.12 以 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware` 編譯成功。Flash 319,487 bytes（24%）、全域 RAM 23,944 bytes（7%）。背景工作堆疊及佇列另使用執行期記憶體。未燒錄。
+
+
+### 同步輸出回退與 TIMING RESET（2026-12-07，Perth）
+
+- a18b08c 的 flight 實機有五個序號缺口，共 379 筆，與 TX_DROP 完全相符。最大間隔 1,750 ms，SKIP=0，TX_US=502,036，PWM_US=40,049。相同韌體不更新伺服的 monitor 約 90 秒取得 8,903 筆，100 Hz、零掉包、最大 10 ms。使用者已確認 Ctrl+C 無 traceback。
+- 本機 Arduino-ESP32 3.3.12 預設 UART TX 軟體緩衝為 0。讀寫都經同一 Arduino UART mutex，IDF 寫入路徑還可能等待 TX FIFO。舊 PWM worker 的優先權高於同核心的 TX worker。LEDC 驅動的 duty 設定／更新包含臨界區，fade semaphore 僅在該通道的 fade 記錄存在時啟用。本專題未啟用 fade。舊最大值包含呼叫與排程等待，無法確認哪個等待點佔主要時間。
+- 回退到同步傳送與同一迴圈的 PWM 寫入，移除會丟資料的兩個背景佇列。保留 300 ms 補償漸變與 Ctrl+C。TIMING RESET 清零，另拆分單軸 PWM、格式化及 UART 寫入最大耗時。UART 忙時可能延後取樣，需實機複測掉包及頻率。
+- Windows 專案 .venv 使用 Matplotlib Agg 執行 `python -B -m pytest -q`，71 項通過。ESP32 Dev Module／Arduino-ESP32 core 3.3.12 以 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware` 編譯成功，Flash 319,379 bytes（24%）、全域 RAM 23,960 bytes（7%）。未燒錄。
+
+
+### PWM 各軸更新節流（2026-12-07，Perth）
+
+- 使用者實機確認 6836f93 零掉包、84.64 Hz、最大間隔 40 ms，Pitch RMSE 1.10°，第 9 段漸變有效。PWM_P_US=37,972、PWM_Y_US=37,435、TX_US=46、FMT_US=275、IMU_US=1,761、SKIP=371、TX_DROP=0。
+- 核對 Arduino-ESP32 3.3.12 與 ESP-IDF LEDC 實作，普通 duty 寫入在下一 PWM 週期生效，呼叫沒有為此輪詢等待週期邊界。驅動有臨界區，且 fade 啟用時有等待路徑，本專題未啟用 fade。37 ms 的確切等待來源仍待定位。[Arduino-ESP32 原始碼](https://github.com/espressif/arduino-esp32/blob/3.3.12/cores/esp32/esp32-hal-ledc.c) [ESP-IDF LEDC 說明](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/peripherals/ledc.html)
+- 每軸只在 duty 改變且離上次呼叫已滿 20,000 µs 時寫入，等待期間保留最新目標。TIMING 新增各軸呼叫次數與起始間隔的最小值。資料輸出沿用同步方式。編譯檢查重複 duty、20,000 µs 門檻與 micros 回捲。
+- Windows 專案 .venv 以 Matplotlib Agg 執行 `python -B -m pytest -q`，71 項通過。ESP32 Dev Module／Arduino-ESP32 core 3.3.12 執行 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware` 成功，Flash 319,547 bytes（24%）、全域 RAM 24,008 bytes（7%）。本機只偵測到藍牙 COM 埠，未燒錄，待實機比較 TIMING 與零掉包。
+
+PWM 慢呼叫診斷分別記錄各軸單次 ledcWrite、整段 flushPwm、三個慢呼叫門檻與最慢一次的軸和 duty。ESP32 Dev Module／Arduino-ESP32 core 3.3.12 執行 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware` 成功，Flash 320,027 bytes（24%）、全域 RAM 24,040 bytes（7%）。本次未燒錄。
