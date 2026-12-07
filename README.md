@@ -64,7 +64,7 @@ TRACK 抬頭補償預設 8°，方向反轉時以 300 ms 線性加減。比較 m
 .venv\Scripts\python.exe uav_remote.py --port COM5 --wired
 ```
 
-主板串列指令支援 REMOTE ON［ESPNOW／WIRED］、REMOTE OFF、STATUS。任何 HOME、ANGLE、RAW 或 TRACK 指令先接管並關閉遙控。監看視窗可用 Esc 或 Ctrl+C 結束，會送 REMOTE OFF、停串流、回 HOME。輸出儲存於 Git 忽略的 logs/remote_*。無線與有線使用相同的 deadman、相對角度及行程限制。
+主板串列指令支援 REMOTE ON［ESPNOW／WIRED］、REMOTE OFF、STATUS。任何 HOME、ANGLE、RAW P／Y 或 TRACK 指令先接管並關閉遙控。監看視窗可用 Esc 或 Ctrl+C 結束，會送 REMOTE OFF、停串流、回 HOME。輸出儲存於 Git 忽略的 logs/remote_*。無線與有線使用相同的 deadman、相對角度及行程限制。
 
 ### 板卡與接線
 
@@ -75,9 +75,13 @@ TRACK 抬頭補償預設 8°，方向反轉時以 300 ms 線性加減。比較 m
 
 GY-521 使用 3.3 V／GND，AD0 使用預設 0x68。S2 Mini 板載 LED 為 GPIO15。S2 Mini 使用 USB 或行動電源供電，預設 MODE TEST，不需感測器或按鈕。零件備齊後在 S2 Mini 的 115200 baud USB 序列埠輸入 MODE IMU；MODE TEST 可切回模擬。
 
-S2 Mini 的 `firmware/remote_s2mini/config.h` 內 `REMOTE_SWAP_AXES` 預設為 `true`，對應 GY-521 在麵包板上旋轉 90° 的安裝：手的 Pitch 取感測器 Roll，手的 Roll 取感測器 Pitch。若改回原本的安裝方向，可設為 `false`。主板 `REMOTE_PITCH_SIGN`、`REMOTE_ROLL_SIGN` 維持 +1。
+S2 Mini 與主板 Wire1 共用 `firmware/remote_hand_math.h`。手持感測器僅使用加速度計，公式為 `pitch = degrees(atan2(-ax, sqrt(ay² + az²)))`、`roll = degrees(atan2(ay, az))`。`REMOTE_SWAP_AXES` 預設為 `true`，對應 GY-521 在麵包板上旋轉 90°，讓手的 Pitch 取感測器 Roll，手的 Roll 取感測器 Pitch。主板方向係數維持 +1。角度依實際取樣間隔做 τ = 0.15 s 的一階低通，輸出正規化至 `[-180°, 180°)`。
 
-驗證時切到 `MODE IMU`，固定桌上型雲台，放開後再按住按鈕。以小幅動作確認前傾時手的 Pitch 為負、雲台低頭；左歪時手的 Roll 為負、雲台左轉。S2 Mini USB 狀態行的 P／R 或遙控監看畫面可用來核對。
+交換後任一軸的原始或濾波角度絕對值超過 80°，主板會將樣本視為無效並保持雲台位置。回到有效範圍後須先讓主板讀到按鈕放開，再按下才恢復控制。
+
+可在 S2 Mini 的 USB 序列埠切至 `MODE IMU`，或在主板啟用 `REMOTE ON WIRED`，再送 `RAW ON` 開啟每秒一次的診斷、`RAW OFF` 停止。開機預設關閉。診斷從同一筆取樣輸出 `MS`（板上毫秒時間）、`AX/AY/AZ`（加速度計的有號原始計數）、`RAW_P/RAW_R`（交換後未濾波角度）、`P/R`（濾波角度，單位為度）與 `SENSOR_OK`（1 為有效）。無樣本時顯示 `RAW SENSOR=UNAVAILABLE`。
+
+驗收時先比對無線與有線兩種來源。手持板面朝上平放時，P／R 應接近 0°；前傾時 P 為負，左歪時 R 為負；靜置 30 秒的每軸漂移應小於 1°。最後在固定的桌上型雲台驗證：按住按鈕並越過 80° 時雲台應停住，回到範圍內並持續按住時應保持停止，放開後重新按下才恢復控制。
 
 ESP-NOW 兩端預設頻道 1，主板會鎖定第一個合法 MAC，或以 REMOTE_PEER_MAC 指定。配對只比對來源地址，廣播封包未加密。RX_LOSS 是接收序號缺口的估計值，包含主迴圈來不及取出的快照；超過斷線門檻重新接收時使用新序號基準。STATUS 另提供 TEST，讓 Python 保留規格的 $R 封包格式。
 

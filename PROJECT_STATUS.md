@@ -185,3 +185,10 @@ PWM 慢呼叫診斷分別記錄各軸單次 ledcWrite、整段 flushPwm、三個
 - 本次未燒錄或實機驗證。待測無線 TEST、斷線復連、距離與 RSSI、遙控 ON／OFF 取樣率比較、有線與 IMU。
 
 S2 Mini IMU 模式依使用者確認的 90° 安裝預設交換 Pitch／Roll，腳位與方向符號維持。使用 Arduino-ESP32 3.3.12 執行 `arduino-cli compile --fqbn esp32:esp32:lolin_s2_mini:CDCOnBoot=default firmware/remote_s2mini`，成功，Flash 905,531 bytes、全域 RAM 74,572 bytes。新版未燒錄。
+
+
+### 手持 IMU 角度修正
+
+- 無線與 Wire1 共用加速度計公式、軸交換與 τ = 0.15 s 濾波。超過 80° 標為無效，回到範圍後須再次放開並按下。兩條路徑均提供每秒一次的 RAW 診斷。
+- Arduino-ESP32 3.3.12 使用 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware`，Flash 936,499 bytes、全域 RAM 47,860 bytes。`arduino-cli compile --fqbn esp32:esp32:lolin_s2_mini:CDCOnBoot=default firmware/remote_s2mini`，Flash 905,955 bytes、全域 RAM 74,588 bytes。兩板編譯期斷言覆蓋固定輸入、軸交換、80° 邊界、角度正規化與收斂。
+- Windows 專案 .venv 以 Matplotlib Agg 執行 `python -B -m pytest -q -p no:cacheprovider`，84 項通過。未燒錄，待實機驗證平放、前傾與左歪方向、30 秒漂移及越界後重按。

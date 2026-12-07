@@ -1,7 +1,26 @@
 #pragma once
 #include <Arduino.h>
 #include <Wire.h>
-#include <math.h>
+#include "remote_hand_math.h"
+#include "remote_hand_math_test.h"
+
+struct RemoteHandReading {
+  uint32_t stamp = 0;
+  int16_t ax = 0, ay = 0, az = 0;
+  RemoteHandMath::Angles raw{}, filtered{};
+  bool available = false, valid = false;
+};
+
+inline void printRemoteHandRaw(Print& serial, const RemoteHandReading& reading) {
+  if (!reading.available) {
+    serial.println("RAW SENSOR=UNAVAILABLE");
+    return;
+  }
+  serial.printf("RAW MS=%lu AX=%d AY=%d AZ=%d RAW_P=%.2f RAW_R=%.2f P=%.2f R=%.2f SENSOR_OK=%u\n",
+                (unsigned long)reading.stamp, reading.ax, reading.ay, reading.az,
+                reading.raw.pitch, reading.raw.roll, reading.filtered.pitch, reading.filtered.roll,
+                unsigned(reading.valid));
+}
 
 // S2 Mini 與 Wire1 共用角度公式與去彈跳；讀取失敗不重用上一筆姿態。
 class RemoteHand {
@@ -10,6 +29,7 @@ class RemoteHand {
     bus_ = &bus;
     buttonPin_ = buttonPin;
     filtered_ = false;
+    reading_ = {};
     pinMode(buttonPin_, INPUT_PULLUP);
     changed_ = millis();
     rawButton_ = digitalRead(buttonPin_) == LOW;
@@ -32,26 +52,26 @@ class RemoteHand {
     uint8_t bytes[6];
     if (!read(0x3B, bytes, sizeof(bytes))) {
       filtered_ = false;
+      reading_ = {};
       return false;
     }
-    const float ax = word(bytes), ay = word(bytes + 2), az = word(bytes + 4);
-    const float pitch = -atan2f(ax, -az) * RAD_TO_DEG;
-    const float roll = atan2f(ay, -az) * RAD_TO_DEG;
-    if (!filtered_) {
-      pitch_ = pitch;
-      roll_ = roll;
-      filtered_ = true;
-    } else {
-      const float gain = 1 - expf(-float(now - last_) / 150.0f);
-      pitch_ += gain * remainderf(pitch - pitch_, 360);
-      roll_ += gain * remainderf(roll - roll_, 360);
-    }
-    last_ = now;
+    reading_.ax = word(bytes);
+    reading_.ay = word(bytes + 2);
+    reading_.az = word(bytes + 4);
+    reading_.raw = RemoteHandMath::mount(
+        RemoteHandMath::anglesFromAccel(reading_.ax, reading_.ay, reading_.az));
+    // 同一筆資料更新濾波與 RAW 診斷。未濾波角度越界時立即判定無效。
+    reading_.filtered = filtered_
+        ? RemoteHandMath::filter(reading_.filtered, reading_.raw, float(now - reading_.stamp))
+        : reading_.raw;
+    reading_.stamp = now;
+    reading_.available = true;
+    reading_.valid = RemoteHandMath::inRange(reading_.raw) && RemoteHandMath::inRange(reading_.filtered);
+    filtered_ = reading_.valid;
     return true;
   }
 
-  float pitch() const { return pitch_; }
-  float roll() const { return roll_; }
+  const RemoteHandReading& reading() const { return reading_; }
   bool button() const { return button_; }
 
  private:
@@ -66,7 +86,7 @@ class RemoteHand {
 
   TwoWire* bus_ = nullptr;
   int buttonPin_ = -1;
-  uint32_t changed_ = 0, last_ = 0;
+  uint32_t changed_ = 0;
   bool rawButton_ = false, button_ = false, filtered_ = false;
-  float pitch_ = 0, roll_ = 0;
+  RemoteHandReading reading_{};
 };

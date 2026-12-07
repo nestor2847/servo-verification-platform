@@ -12,7 +12,7 @@ uint32_t modeStart = 0, lastSend = 0, lastStatus = 0, accepted = 0, failed = 0, 
 uint16_t seq = 0;
 char line[24];
 size_t used = 0;
-bool overflow = false;
+bool overflow = false, rawEnabled = false;
 float pitch = 0, roll = 0;
 
 void selectMode(bool test) {
@@ -34,7 +34,13 @@ void pollMode() {
       line[used] = '\0';
       if (!overflow && strcmp(line, "MODE TEST") == 0) selectMode(true);
       else if (!overflow && strcmp(line, "MODE IMU") == 0) selectMode(false);
-      else if (used) Serial.println("ERR MODE");
+      else if (!overflow && strcmp(line, "RAW ON") == 0) {
+        rawEnabled = true;
+        Serial.println("OK RAW ON");
+      } else if (!overflow && strcmp(line, "RAW OFF") == 0) {
+        rawEnabled = false;
+        Serial.println("OK RAW OFF");
+      } else if (used) Serial.println("ERR MODE");
       used = 0;
       overflow = false;
     } else if (used < sizeof(line) - 1) {
@@ -88,14 +94,12 @@ void loop() {
       }
     }
     if (imuReady) {
-      valid = hand.sample(now);
-      imuReady = valid;
-      if (valid) {
-        // 只在送出前交換安裝方向，保留原符號與 TEST 模式。
-        pitch = REMOTE_SWAP_AXES ? hand.roll() : hand.pitch();
-        roll = REMOTE_SWAP_AXES ? hand.pitch() : hand.roll();
-        pressed = hand.button();
-      }
+      imuReady = hand.sample(millis());
+      const auto& reading = hand.reading();
+      valid = imuReady && reading.valid;
+      pitch = reading.filtered.pitch;
+      roll = reading.filtered.roll;
+      pressed = valid && hand.button();
     }
     if (!valid) pitch = roll = 0;
   }
@@ -113,5 +117,6 @@ void loop() {
     lastStatus = now;
     Serial.printf("MODE=%s TX=%lu ERR=%lu P=%.2f R=%.2f SENSOR=%s\n", testMode ? "TEST" : "IMU",
                   (unsigned long)accepted, (unsigned long)failed, pitch, roll, valid ? "OK" : "ERR");
+    if (rawEnabled) printRemoteHandRaw(Serial, !testMode && imuReady ? hand.reading() : RemoteHandReading{});
   }
 }

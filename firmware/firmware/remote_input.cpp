@@ -18,11 +18,12 @@ struct Snapshot {
   uint32_t stamp;
   int rssi;
   bool wiredFault;
+  RemoteHandReading handReading{};
 };
 
 portMUX_TYPE mailboxLock = portMUX_INITIALIZER_UNLOCKED;
 Snapshot mailbox{};
-bool pending = false, receiveRadio = false, peerLocked = false;
+bool pending = false, receiveRadio = false, peerLocked = false, pendingInvalid = false;
 uint8_t peer[6]{};
 std::atomic<bool> wiredRunning{false}, wiredStop{false};
 
@@ -43,16 +44,18 @@ void radioReceive(const esp_now_recv_info_t* info, const uint8_t* bytes, int len
     }
     mailbox = incoming;
     pending = true;
+    pendingInvalid |= !(packet.flags & SensorOK);
   }
   portEXIT_CRITICAL(&mailboxLock);
 }
 
-bool take(Snapshot& out) {
+bool take(Snapshot& out, bool& sawInvalid) {
   portENTER_CRITICAL(&mailboxLock);
   const bool available = pending;
   if (available) {
     out = mailbox;
-    pending = false;
+    sawInvalid = pendingInvalid;
+    pending = pendingInvalid = false;
   }
   portEXIT_CRITICAL(&mailboxLock);
   return available;
@@ -66,13 +69,17 @@ void wiredTask(void*) {
   while (!wiredStop.load()) {
     const bool ok = wiredHand.sample(clockMs());
     failures = ok ? 0 : min(uint8_t(5), uint8_t(failures + 1));
-    const uint8_t flags = (ok ? SensorOK : 0) | (wiredHand.button() ? Button : 0);
-    Snapshot sample{{Magic, Version, flags, seq++,
-                     int16_t(lroundf(wiredHand.pitch() * 100)),
-                     int16_t(lroundf(wiredHand.roll() * 100))}, clockMs(), 0, failures >= 5};
+    const auto& reading = wiredHand.reading();
+    const bool valid = ok && reading.valid;
+    const uint8_t flags = (valid ? SensorOK : 0) | (valid && wiredHand.button() ? Button : 0);
+    const Snapshot sample{{Magic, Version, flags, seq++,
+                           int16_t(lroundf(reading.filtered.pitch * 100)),
+                           int16_t(lroundf(reading.filtered.roll * 100))},
+                          clockMs(), 0, failures >= 5, reading};
     portENTER_CRITICAL(&mailboxLock);
     mailbox = sample;
     pending = true;
+    pendingInvalid |= !valid;
     portEXIT_CRITICAL(&mailboxLock);
     // 通訊逾時後重新排程，不為補齊錯過的時槽而連續讀取。
     if (xTaskGetTickCount() - tick > pdMS_TO_TICKS(PeriodMs)) tick = xTaskGetTickCount();
@@ -113,7 +120,7 @@ bool startRadio() {
   memcpy(peer, Config::REMOTE_PEER_MAC, sizeof(peer));
   peerLocked = false;
   for (uint8_t byte : peer) peerLocked |= byte != 0;
-  pending = false;
+  pending = pendingInvalid = false;
   receiveRadio = true;
   portEXIT_CRITICAL(&mailboxLock);
   if (esp_now_register_recv_cb(radioReceive) == ESP_OK) return true;
@@ -130,7 +137,7 @@ bool RemoteInput::start(Source source) {
   // OFF 與上一個有線工作結束後才重用郵箱，避免舊快照混進新來源。
   if (wiredRunning.load()) return false;
   portENTER_CRITICAL(&mailboxLock);
-  pending = false;
+  pending = pendingInvalid = false;
   portEXIT_CRITICAL(&mailboxLock);
   return source == Source::EspNow ? startRadio() : startWired();
 }
@@ -139,7 +146,7 @@ void RemoteInput::stop(ServoCtrl& servo) {
   if (active_) servo.holdTrack(millis());
   if (!failed_ && source_ == Source::EspNow) {
     portENTER_CRITICAL(&mailboxLock);
-    receiveRadio = pending = false;
+    receiveRadio = pending = pendingInvalid = false;
     portEXIT_CRITICAL(&mailboxLock);
     esp_now_unregister_recv_cb();
     esp_now_deinit();
@@ -147,10 +154,22 @@ void RemoteInput::stop(ServoCtrl& servo) {
   }
   if (!failed_ && source_ == Source::Wired) wiredStop.store(true);
   source_ = Source::Off;
+  rawEnabled_ = false;
   active_ = armed_ = link_ = failed_ = false;
 }
 
 bool RemoteInput::command(ServoCtrl& servo, const char* verb, const char* arg, const char* value, const char* extra) {
+  if (!strcmp(verb, "RAW") && arg && !value &&
+      (!strcmp(arg, "ON") || !strcmp(arg, "OFF"))) {
+    if (source_ != Source::Wired || failed_) {
+      Serial.println("ERR RAW REQUIRES WIRED");
+    } else {
+      rawEnabled_ = !strcmp(arg, "ON");
+      lastRaw_ = clockMs() - 1000;
+      Serial.println(rawEnabled_ ? "OK RAW ON" : "OK RAW OFF");
+    }
+    return true;
+  }
   if (strcmp(verb, "REMOTE") != 0) {
     if (source_ != Source::Off && (!strcmp(verb, "HOME") || !strcmp(verb, "ANGLE") ||
                                     !strcmp(verb, "RAW") || !strcmp(verb, "TRACK"))) stop(servo);
@@ -193,7 +212,14 @@ void RemoteInput::update(ServoCtrl& servo, bool motionReady) {
   const uint32_t now = clockMs();
   bool wasLink = link_;
   Snapshot sample;
-  if (take(sample)) {
+  bool sawInvalid = false;
+  const bool received = take(sample, sawInvalid);
+  if (received) {
+    // 即使更新過快覆蓋了無效快照，也要解除控制並要求重新按下。
+    if (sawInvalid) {
+      if (active_) servo.holdTrack(millis());
+      active_ = armed_ = false;
+    }
     const bool startedNewLink = seen_ && !RemoteLogic::linkFresh(sample.stamp, lastRx_);
     if (startedNewLink) {
       if (active_) servo.holdTrack(millis());
@@ -242,6 +268,10 @@ void RemoteInput::update(ServoCtrl& servo, bool motionReady) {
         active_ = armed_ = false;
       }
     }
+  }
+  if (received && rawEnabled_ && now - lastRaw_ >= 1000) {
+    lastRaw_ = now;
+    printRemoteHandRaw(Serial, sample.handReading);
   }
   if (now - lastOutput_ >= 50) {
     lastOutput_ = now;

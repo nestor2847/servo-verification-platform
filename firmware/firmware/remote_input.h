@@ -16,6 +16,8 @@ class RemoteInput {
   void stop(ServoCtrl& servo);
   Source source_ = Source::Off;
   bool failed_ = false, link_ = false, armed_ = false, active_ = false;
+  bool rawEnabled_ = false;
+  uint32_t lastRaw_ = 0;
   bool seen_ = false, test_ = false, pressed_ = false, sensorOK_ = false;
   uint32_t received_ = 0, lost_ = 0, lastRx_ = 0, lastControl_ = 0, lastOutput_ = 0, seqOut_ = 0;
   uint16_t lastSeq_ = 0;
