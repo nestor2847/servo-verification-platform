@@ -156,3 +156,11 @@ arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware
 - TRACK 補償改用 300 ms 連續漸變。LEDC 寫入及遙測格式化／UART 寫入已移到背景工作，TIMING 回報各段最長耗時與跳過時槽、傳送丟棄。舊紀錄無逐段耗時，確切阻塞點與新版實機 100 Hz 待驗證。
 - Windows 專案 .venv 使用 Matplotlib Agg 執行 `python -B -m pytest -q`，71 項通過。以 FakeDevice／TkAgg 在 monitor 觸發 SIGINT，正常回報資料摘要及「已中止」，並嘗試送 STREAM OFF、HOME，裝置已關閉。
 - ESP32 Dev Module、Arduino-ESP32 core 3.3.12 以 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware` 編譯成功。Flash 319,487 bytes（24%）、全域 RAM 23,944 bytes（7%）。背景工作堆疊及佇列另使用執行期記憶體。未燒錄。
+
+
+### 同步輸出回退與 TIMING RESET（2026-12-07，Perth）
+
+- a18b08c 的 flight 實機有五個序號缺口，共 379 筆，與 TX_DROP 完全相符。最大間隔 1,750 ms，SKIP=0，TX_US=502,036，PWM_US=40,049。相同韌體不更新伺服的 monitor 約 90 秒取得 8,903 筆，100 Hz、零掉包、最大 10 ms。使用者已確認 Ctrl+C 無 traceback。
+- 本機 Arduino-ESP32 3.3.12 預設 UART TX 軟體緩衝為 0。讀寫都經同一 Arduino UART mutex，IDF 寫入路徑還可能等待 TX FIFO。舊 PWM worker 的優先權高於同核心的 TX worker。LEDC 驅動的 duty 設定／更新包含臨界區，fade semaphore 僅在該通道的 fade 記錄存在時啟用。本專題未啟用 fade。舊最大值包含呼叫與排程等待，無法確認哪個等待點佔主要時間。
+- 回退到同步傳送與同一迴圈的 PWM 寫入，移除會丟資料的兩個背景佇列。保留 300 ms 補償漸變與 Ctrl+C。TIMING RESET 清零，另拆分單軸 PWM、格式化及 UART 寫入最大耗時。UART 忙時可能延後取樣，需實機複測掉包及頻率。
+- Windows 專案 .venv 使用 Matplotlib Agg 執行 `python -B -m pytest -q`，71 項通過。ESP32 Dev Module／Arduino-ESP32 core 3.3.12 以 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware` 編譯成功，Flash 319,379 bytes（24%）、全域 RAM 23,960 bytes（7%）。未燒錄。

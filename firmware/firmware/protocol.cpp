@@ -5,22 +5,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-bool Protocol::begin() {
-  txQueue_ = xQueueCreate(24, sizeof(Telemetry));
-  if (!txQueue_) return false;
-  if (xTaskCreatePinnedToCore(txWorker, "uart-telemetry", 4096, this, 1,
-                             nullptr, portNUM_PROCESSORS > 1 ? 1 - xPortGetCoreID() : 0) == pdPASS) return true;
-  vQueueDelete(txQueue_);
-  txQueue_ = nullptr;
-  return false;
-}
-
 void Protocol::recordSampleTiming(uint32_t slots, uint32_t imuUs) {
   skippedSlots_ += slots - 1;
   if (imuUs > maxImuUs_) maxImuUs_ = imuUs;
 }
 
 void Protocol::recordPollTiming(uint32_t elapsedUs) {
+  if (timingReset_) {
+    timingReset_ = false;  // 不將 TIMING RESET 自己的 UART 回覆算進新區間。
+    return;
+  }
   if (elapsedUs > maxPollUs_) maxPollUs_ = elapsedUs;
 }
 
@@ -65,12 +59,25 @@ void Protocol::command(uint32_t now, ServoCtrl& servo, const ImuMpu6050& imu, At
   const char* extra = strtok_r(nullptr, " \t", &state);
   if (!verb) return;
 
-  if (!arg && strcmp(verb, "TIMING") == 0) {
-    Serial.printf("OK TIMING TRACK_US=%lu POLL_US=%lu PWM_US=%lu IMU_US=%lu TX_US=%lu SKIP=%lu TX_DROP=%lu\n",
-                  (unsigned long)maxTrackUs_, (unsigned long)maxPollUs_,
-                  (unsigned long)servo.maxPwmUs(), (unsigned long)maxImuUs_,
-                  (unsigned long)maxTxUs_.load(), (unsigned long)skippedSlots_, (unsigned long)txDrops_);
-    return;
+  if (strcmp(verb, "TIMING") == 0 && !value) {
+    if (arg && strcmp(arg, "RESET") == 0) {
+      maxTrackUs_ = maxPollUs_ = maxImuUs_ = maxFormatUs_ = maxTxUs_ = 0;
+      skippedSlots_ = txDrops_ = 0;
+      servo.resetTiming();
+      timingReset_ = true;
+      Serial.println("OK TIMING RESET");
+      return;
+    }
+    if (!arg) {
+      Serial.printf("OK TIMING TRACK_US=%lu POLL_US=%lu PWM_US=%lu PWM_P_US=%lu PWM_Y_US=%lu "
+                    "IMU_US=%lu FMT_US=%lu TX_US=%lu SKIP=%lu TX_DROP=%lu\n",
+                    (unsigned long)maxTrackUs_, (unsigned long)maxPollUs_,
+                    (unsigned long)servo.maxPwmUs(), (unsigned long)servo.maxPitchPwmUs(),
+                    (unsigned long)servo.maxYawPwmUs(), (unsigned long)maxImuUs_,
+                    (unsigned long)maxFormatUs_, (unsigned long)maxTxUs_,
+                    (unsigned long)skippedSlots_, (unsigned long)txDrops_);
+      return;
+    }
   }
   if (!arg && strcmp(verb, "STATUS") == 0) {
     Serial.printf("OK STATUS P=%.2f Y=%.2f SERVO_P=%.6g OUT_P=%.6g SERVO_Y=%.6g IMU=%s WHO_AM_I=0x%02X ZERO=%s pitch0=%.2f roll0=%.2f gyroBias=%.2f,%.2f,%.2f BACKLASH=%.3f\n",
@@ -123,10 +130,6 @@ void Protocol::command(uint32_t now, ServoCtrl& servo, const ImuMpu6050& imu, At
   }
   if (arg && !value && strcmp(verb, "STREAM") == 0) {
     if (strcmp(arg, "ON") == 0 || strcmp(arg, "OFF") == 0) {
-      if (strcmp(arg, "ON") == 0 && !txQueue_) {
-        Serial.println("ERR STREAM unavailable");
-        return;
-      }
       stream_ = strcmp(arg, "ON") == 0;
       Serial.printf("OK STREAM %s\n", arg);
       return;
@@ -160,23 +163,22 @@ void Protocol::command(uint32_t now, ServoCtrl& servo, const ImuMpu6050& imu, At
 
 void Protocol::sample(uint32_t now, const ImuSample& s, const ServoCtrl& servo, const Attitude& a) {
   if (!stream_) return;
-  const Telemetry data{sequence_++, now, servo.targetPitch(), servo.targetYaw(), s.ax, s.ay, s.az,
-                       s.gx - a.biasX(), s.gy - a.biasY(), s.gz - a.biasZ(), a.roll(), a.pitch()};
-  // 取樣端只排入快照，不等待 UART 或字串格式化。佇列滿時保留序號缺口。
-  if (xQueueSend(txQueue_, &data, 0) != pdTRUE) ++txDrops_;
-}
-
-
-void Protocol::txWorker(void* context) {
-  auto& self = *static_cast<Protocol*>(context);
-  Telemetry data;
-  while (true) {
-    if (xQueueReceive(self.txQueue_, &data, portMAX_DELAY) != pdTRUE) continue;
-    const uint32_t start = micros();
-    Serial.printf("$D,%lu,%lu,%.2f,%.2f,%d,%d,%d,%.2f,%.2f,%.2f,%.2f,%.2f\n",
-                  (unsigned long)data.seq, (unsigned long)data.stamp, data.cmdP, data.cmdY,
-                  data.ax, data.ay, data.az, data.gx, data.gy, data.gz, data.roll, data.pitch);
-    const uint32_t elapsed = micros() - start;
-    if (elapsed > self.maxTxUs_.load()) self.maxTxUs_.store(elapsed);
+  // 採同步送出，UART 忙時由主迴圈等待，避免應用層佇列滿時捨棄樣本。
+  char line[192];
+  const uint32_t formatStart = micros();
+  const int length = snprintf(line, sizeof(line), "$D,%lu,%lu,%.2f,%.2f,%d,%d,%d,%.2f,%.2f,%.2f,%.2f,%.2f\n",
+                              (unsigned long)sequence_++, (unsigned long)now, servo.targetPitch(),
+                              servo.targetYaw(), s.ax, s.ay, s.az,
+                              s.gx - a.biasX(), s.gy - a.biasY(), s.gz - a.biasZ(), a.roll(), a.pitch());
+  const uint32_t formatUs = micros() - formatStart;
+  if (formatUs > maxFormatUs_) maxFormatUs_ = formatUs;
+  if (length < 0 || size_t(length) >= sizeof(line)) {
+    ++txDrops_;
+    return;
   }
+  const uint32_t txStart = micros();
+  const size_t sent = Serial.write(reinterpret_cast<const uint8_t*>(line), size_t(length));
+  const uint32_t txUs = micros() - txStart;
+  if (txUs > maxTxUs_) maxTxUs_ = txUs;
+  if (sent != size_t(length)) ++txDrops_;
 }

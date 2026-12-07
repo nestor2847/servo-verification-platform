@@ -1,8 +1,5 @@
 #pragma once
 #include "config.h"
-#include <atomic>
-#include <freertos/FreeRTOS.h>
-#include <freertos/queue.h>
 
 class ServoCtrl {
  public:
@@ -16,7 +13,10 @@ class ServoCtrl {
   bool raw(char axis, int command, uint32_t now);
   bool track(float pitch, float yaw, uint32_t now);
   void holdTrack(uint32_t now);
-  uint32_t maxPwmUs() const { return maxPwmUs_.load(); }
+  uint32_t maxPwmUs() const { return maxPwmUs_; }
+  uint32_t maxPitchPwmUs() const { return maxPitchPwmUs_; }
+  uint32_t maxYawPwmUs() const { return maxYawPwmUs_; }
+  void resetTiming() { maxPwmUs_ = maxPitchPwmUs_ = maxYawPwmUs_ = 0; }
   bool setBacklash(float degrees);
   float backlash() const { return backlashDeg_; }
   float targetPitch() const { return pitchDeg_; }
@@ -32,12 +32,8 @@ class ServoCtrl {
   void emitPwm(uint32_t pitchDuty, uint32_t yawDuty);
   void applyTrack(uint32_t now);
   void resetTrack();
-  static void pwmWorker(void* context);
-
-  struct PwmFrame { uint32_t pitch, yaw; };
-  QueueHandle_t pwmQueue_ = nullptr;
-  PwmFrame requestedPwm_{};
-  std::atomic<uint32_t> maxPwmUs_{0};
+  uint32_t pitchDuty_ = 0, yawDuty_ = 0;
+  uint32_t maxPwmUs_ = 0, maxPitchPwmUs_ = 0, maxYawPwmUs_ = 0;
   bool ready_ = false, approach_ = false, trackPitchRising_ = false, trackActive_ = false;
   float rampFrom_ = 0, rampTo_ = 0, appliedBacklash_ = 0;
   uint32_t rampStart_ = 0, lastTrackPwm_ = 0;

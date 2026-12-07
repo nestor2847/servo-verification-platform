@@ -56,30 +56,28 @@ static_assert(trackDuty(-500.0f) == 1638 && trackDuty(500.0f) == 7864, "TRACK pu
 
 void ServoCtrl::write(int pin, int command) {
   const uint32_t duty = integerDuty(command);
-  if (pin == PitchPin) emitPwm(duty, requestedPwm_.yaw);
-  else emitPwm(requestedPwm_.pitch, duty);
+  if (pin == PitchPin) emitPwm(duty, yawDuty_);
+  else emitPwm(pitchDuty_, duty);
 }
 
 void ServoCtrl::emitPwm(uint32_t pitchDuty, uint32_t yawDuty) {
-  if (requestedPwm_.pitch == pitchDuty && requestedPwm_.yaw == yawDuty) return;
-  requestedPwm_ = {pitchDuty, yawDuty};
-  // LEDC 更新不在取樣迴圈內等待；長度一的佇列只保留最新輸出。
-  xQueueOverwrite(pwmQueue_, &requestedPwm_);
-}
-
-void ServoCtrl::pwmWorker(void* context) {
-  auto& self = *static_cast<ServoCtrl*>(context);
-  PwmFrame previous{};
-  PwmFrame next;
-  while (true) {
-    if (xQueueReceive(self.pwmQueue_, &next, portMAX_DELAY) != pdTRUE) continue;
-    const uint32_t start = micros();
-    if (next.pitch && next.pitch != previous.pitch) ledcWrite(PitchPin, next.pitch);
-    if (next.yaw && next.yaw != previous.yaw) ledcWrite(YawPin, next.yaw);
-    previous = next;
-    const uint32_t elapsed = micros() - start;
-    if (elapsed > self.maxPwmUs_.load()) self.maxPwmUs_.store(elapsed);
+  // PWM 和 UART 由主迴圈依序處理，避免跨核心爭用。相同 duty 不重寫。
+  if (pitchDuty == pitchDuty_ && yawDuty == yawDuty_) return;
+  const uint32_t start = micros();
+  if (pitchDuty != pitchDuty_) {
+    const uint32_t axisStart = micros();
+    if (ledcWrite(PitchPin, pitchDuty)) pitchDuty_ = pitchDuty;
+    const uint32_t elapsed = micros() - axisStart;
+    if (elapsed > maxPitchPwmUs_) maxPitchPwmUs_ = elapsed;
   }
+  if (yawDuty != yawDuty_) {
+    const uint32_t axisStart = micros();
+    if (ledcWrite(YawPin, yawDuty)) yawDuty_ = yawDuty;
+    const uint32_t elapsed = micros() - axisStart;
+    if (elapsed > maxYawPwmUs_) maxYawPwmUs_ = elapsed;
+  }
+  const uint32_t elapsed = micros() - start;
+  if (elapsed > maxPwmUs_) maxPwmUs_ = elapsed;
 }
 
 bool ServoCtrl::begin(uint32_t now) {
@@ -89,15 +87,6 @@ bool ServoCtrl::begin(uint32_t now) {
   if (!ready_) {
     if (yawAttached) ledcDetach(YawPin);
     if (pitchAttached) ledcDetach(PitchPin);
-    return false;
-  }
-  pwmQueue_ = xQueueCreate(1, sizeof(PwmFrame));
-  if (!pwmQueue_ || xTaskCreatePinnedToCore(pwmWorker, "servo-pwm", 3072, this, 2,
-                                          nullptr, portNUM_PROCESSORS > 1 ? 1 - xPortGetCoreID() : 0) != pdPASS) {
-    if (pwmQueue_) vQueueDelete(pwmQueue_);
-    ready_ = false;
-    ledcDetach(YawPin);
-    ledcDetach(PitchPin);
     return false;
   }
   setYaw(YawCenter);

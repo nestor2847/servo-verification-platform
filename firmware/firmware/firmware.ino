@@ -8,7 +8,6 @@ uint32_t lastSlotUs;
 
 void setup() {
   Serial.begin(Config::Baud);
-  if (!protocol.begin()) Serial.println("ERR STREAM unavailable");
   const uint32_t now = millis();
   if (!servo.begin(now)) Serial.println("ERR SERVO");
   if (!imu.begin(now)) Serial.println("ERR IMU");
