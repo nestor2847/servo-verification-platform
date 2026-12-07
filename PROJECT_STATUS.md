@@ -164,3 +164,11 @@ arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware
 - 本機 Arduino-ESP32 3.3.12 預設 UART TX 軟體緩衝為 0。讀寫都經同一 Arduino UART mutex，IDF 寫入路徑還可能等待 TX FIFO。舊 PWM worker 的優先權高於同核心的 TX worker。LEDC 驅動的 duty 設定／更新包含臨界區，fade semaphore 僅在該通道的 fade 記錄存在時啟用。本專題未啟用 fade。舊最大值包含呼叫與排程等待，無法確認哪個等待點佔主要時間。
 - 回退到同步傳送與同一迴圈的 PWM 寫入，移除會丟資料的兩個背景佇列。保留 300 ms 補償漸變與 Ctrl+C。TIMING RESET 清零，另拆分單軸 PWM、格式化及 UART 寫入最大耗時。UART 忙時可能延後取樣，需實機複測掉包及頻率。
 - Windows 專案 .venv 使用 Matplotlib Agg 執行 `python -B -m pytest -q`，71 項通過。ESP32 Dev Module／Arduino-ESP32 core 3.3.12 以 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware` 編譯成功，Flash 319,379 bytes（24%）、全域 RAM 23,960 bytes（7%）。未燒錄。
+
+
+### PWM 各軸更新節流（2026-12-07，Perth）
+
+- 使用者實機確認 6836f93 零掉包、84.64 Hz、最大間隔 40 ms，Pitch RMSE 1.10°，第 9 段漸變有效。PWM_P_US=37,972、PWM_Y_US=37,435、TX_US=46、FMT_US=275、IMU_US=1,761、SKIP=371、TX_DROP=0。
+- 核對 Arduino-ESP32 3.3.12 與 ESP-IDF LEDC 實作，普通 duty 寫入在下一 PWM 週期生效，呼叫沒有為此輪詢等待週期邊界。驅動有臨界區，且 fade 啟用時有等待路徑，本專題未啟用 fade。37 ms 的確切等待來源仍待定位。[Arduino-ESP32 原始碼](https://github.com/espressif/arduino-esp32/blob/3.3.12/cores/esp32/esp32-hal-ledc.c) [ESP-IDF LEDC 說明](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/peripherals/ledc.html)
+- 每軸只在 duty 改變且離上次呼叫已滿 20,000 µs 時寫入，等待期間保留最新目標。TIMING 新增各軸呼叫次數與起始間隔的最小值。資料輸出沿用同步方式。編譯檢查重複 duty、20,000 µs 門檻與 micros 回捲。
+- Windows 專案 .venv 以 Matplotlib Agg 執行 `python -B -m pytest -q`，71 項通過。ESP32 Dev Module／Arduino-ESP32 core 3.3.12 執行 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware` 成功，Flash 319,547 bytes（24%）、全域 RAM 24,008 bytes（7%）。本機只偵測到藍牙 COM 埠，未燒錄，待實機比較 TIMING 與零掉包。

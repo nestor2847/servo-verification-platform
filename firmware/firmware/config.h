@@ -12,7 +12,7 @@ constexpr float PitchMin = -40, PitchMax = 30, YawMin = -40, YawMax = 40;
 constexpr int RawMin = 0, RawMax = 180;
 constexpr int Overshoot = 20;
 constexpr uint32_t OvershootMs = 500, SettleMs = 2000, TrackTimeoutMs = 500;
-constexpr uint32_t PwmHz = 50, TrackPwmMs = 1000 / PwmHz;
+constexpr uint32_t PwmHz = 50, PwmPeriodUs = 1000000UL / PwmHz;
 constexpr uint8_t PwmBits = 16;
 constexpr int MapMinUs = 1000, MapMaxUs = 2000, SafeMinUs = 500, SafeMaxUs = 2400;
 constexpr uint32_t SampleUs = 10000, RetryMs = 1000, Baud = 921600;

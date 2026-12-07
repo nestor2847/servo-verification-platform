@@ -9,7 +9,7 @@ uint32_t lastSlotUs;
 void setup() {
   Serial.begin(Config::Baud);
   const uint32_t now = millis();
-  if (!servo.begin(now)) Serial.println("ERR SERVO");
+  if (!servo.begin()) Serial.println("ERR SERVO");
   if (!imu.begin(now)) Serial.println("ERR IMU");
   else if (servo.ready()) attitude.requestZero();
   lastSlotUs = micros();
@@ -38,7 +38,7 @@ void loop() {
         break;
       case ImuMpu6050::Result::Fault:
         Serial.println("ERR IMU");
-        servo.home(millis());
+        servo.home();
         attitude.invalidate();
         imu.recoverBus();
         break;

@@ -49,9 +49,9 @@ TRACK 的 Pitch 原始目標增加時套用間隙補償（預設 8°），減少
 
 補償預設 8°，`PitchTrackRampMs` 預設 300 ms。抬頭或低頭方向切換時，從當前補償值線性變化，避免瞬間跳動。PWM 以 50 Hz 更新。逾時時維持最後已排入的輸出並停止推進漸變。
 
-遙測採同步傳送。主迴圈依序取樣、格式化及寫入 UART，PWM 同樣在主迴圈處理，且只寫入有變化的 duty。UART 忙時可延後下一次取樣。取樣排程仍跳過過期時槽，序號只在有資料列時遞增。這項取捨優先避免背景傳送佇列滿而成批遺失已有資料。
+遙測採同步傳送。主迴圈依序取樣、格式化及寫入 UART，PWM 同樣在主迴圈處理。每軸獨立節流，兩次 ledcWrite 呼叫開始時間至少相隔 20 ms。等待時保留最新 duty，與已寫入值相同則略過。UART 忙時可延後下一次取樣。取樣排程仍跳過過期時槽，序號只在有資料列時遞增。這項取捨優先避免背景傳送佇列滿而成批遺失已有資料。
 
-monitor 可送 `TIMING` 檢查從開機或上次 `TIMING RESET` 起至今的統計。所有 `_US` 欄位都是最大單次耗時（微秒），並無平均值。量測值含等待與任務被搶占的時間。
+monitor 可送 `TIMING` 檢查從開機或上次 `TIMING RESET` 起至今的統計。耗時欄位都是最大單次耗時（微秒），`_MIN_US` 則是最短呼叫間隔，並無平均值。量測值含等待與任務被搶占的時間。
 
 | 欄位 | 意義 |
 |---|---|
@@ -59,9 +59,13 @@ monitor 可送 `TIMING` 檢查從開機或上次 `TIMING RESET` 起至今的統�
 | POLL_US | 一次串列輪詢及其指令處理的最長時間 |
 | PWM_US | 一次 PWM 更新的最長總耗時 |
 | PWM_P_US、PWM_Y_US | Pitch／Yaw 各自一次 ledcWrite 的最長耗時 |
+| PWM_P_N、PWM_Y_N | Pitch／Yaw 各自累計 ledcWrite 呼叫次數 |
+| PWM_P_MIN_US、PWM_Y_MIN_US | reset 後同一軸相鄰兩次呼叫開始的最短間隔（微秒），少於兩次時為 0 |
 | IMU_US | 一次 IMU 輪詢的最長時間 |
 | FMT_US、TX_US | 單行遙測格式化與 Serial.write 各自的最長耗時 |
 | SKIP | 累計跳過的 100 Hz 取樣時槽 |
 | TX_DROP | 累計因格式化失敗或 API 回報短寫而未完整送出的列。此版沒有應用層 TX 丟棄佇列 |
 
 `TIMING RESET` 會回 `OK TIMING RESET`，清空上述最大值及累計計數。既有資料流序號、伺服目標與校正狀態維持原樣。
+
+用 TIMING RESET 清統計後，執行同一 flight 劇本並再查 TIMING。兩軸的非零 PWM_MIN_US 應皆至少 20,000。比較 PWM_P_US、PWM_Y_US、SKIP 及 flight 報告中的取樣率與掉包。RESET 只清計數，現有節流時間仍有效。

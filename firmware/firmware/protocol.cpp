@@ -70,12 +70,15 @@ void Protocol::command(uint32_t now, ServoCtrl& servo, const ImuMpu6050& imu, At
     }
     if (!arg) {
       Serial.printf("OK TIMING TRACK_US=%lu POLL_US=%lu PWM_US=%lu PWM_P_US=%lu PWM_Y_US=%lu "
-                    "IMU_US=%lu FMT_US=%lu TX_US=%lu SKIP=%lu TX_DROP=%lu\n",
+                    "IMU_US=%lu FMT_US=%lu TX_US=%lu SKIP=%lu TX_DROP=%lu "
+                    "PWM_P_N=%lu PWM_Y_N=%lu PWM_P_MIN_US=%lu PWM_Y_MIN_US=%lu\n",
                     (unsigned long)maxTrackUs_, (unsigned long)maxPollUs_,
                     (unsigned long)servo.maxPwmUs(), (unsigned long)servo.maxPitchPwmUs(),
                     (unsigned long)servo.maxYawPwmUs(), (unsigned long)maxImuUs_,
                     (unsigned long)maxFormatUs_, (unsigned long)maxTxUs_,
-                    (unsigned long)skippedSlots_, (unsigned long)txDrops_);
+                    (unsigned long)skippedSlots_, (unsigned long)txDrops_,
+                    (unsigned long)servo.pitchPwmCalls(), (unsigned long)servo.yawPwmCalls(),
+                    (unsigned long)servo.minPitchPwmGapUs(), (unsigned long)servo.minYawPwmGapUs());
       return;
     }
   }
@@ -113,7 +116,7 @@ void Protocol::command(uint32_t now, ServoCtrl& servo, const ImuMpu6050& imu, At
     tracking_ = false;
     if (!servo.ready()) Serial.println("ERR SERVO");
     else {
-      servo.home(now);
+      servo.home();
       Serial.println("OK HOME");
     }
     return;
@@ -151,7 +154,7 @@ void Protocol::command(uint32_t now, ServoCtrl& servo, const ImuMpu6050& imu, At
     } else if (attitude.busy()) {
       Serial.println("ERR ZERO busy");
     } else {
-      const bool ok = raw ? servo.raw(arg[0], int(number), now) : servo.angle(arg[0], number, now);
+      const bool ok = raw ? servo.raw(arg[0], int(number)) : servo.angle(arg[0], number);
       if (ok) tracking_ = false;
       if (ok) Serial.printf("OK %s %c %.2f\n", verb, arg[0], number);
       else Serial.println("ERR RANGE");
