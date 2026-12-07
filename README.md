@@ -73,7 +73,11 @@ TRACK 抬頭補償預設 8°，方向反轉時以 300 ms 線性加減。比較 m
 | LOLIN S2 Mini（無線遙控） | GPIO33 | GPIO35 | GPIO16 |
 | 主板 ESP32（有線備案，Wire1） | GPIO25 | GPIO26 | GPIO27 |
 
-GY-521 使用 3.3 V／GND，AD0 使用預設 0x68。S2 Mini 板載 LED 為 GPIO15。S2 Mini 使用 USB 或行動電源供電，預設 MODE TEST，不需感測器或按鈕。零件備齊後在 S2 Mini 的 115200 baud USB 序列埠輸入 MODE IMU；MODE TEST 可切回模擬。
+GY-521 使用 3.3 V／GND，AD0 使用預設 0x68。S2 Mini 板載 LED 為 GPIO15。S2 Mini 使用 USB 或行動電源供電。沒有已儲存的設定時，使用 `firmware/remote_s2mini/config.h` 的 `DefaultTestMode`（目前為 TEST，模擬時不需感測器或按鈕）。
+
+在 S2 Mini 的 115200 baud USB 序列埠輸入 `MODE IMU` 使用手持感測器，或輸入 `MODE TEST` 切回模擬。指令會把模式寫入 NVS，下次用行動電源開機時會自動恢復。若出現 `WARN MODE NVS`，本次仍會切換，但重開後可能回到原設定；可重新送指令再儲存一次。
+
+接行動電源時可用板載 LED 辨識模式。TEST 慢閃，約每秒 1 次；IMU 快閃，約每秒 4 次。LED 顯示的是模式，連線和感測器狀態請看串列輸出。
 
 S2 Mini 與主板 Wire1 共用 `firmware/remote_hand_math.h`。手持感測器僅使用加速度計，公式為 `pitch = degrees(atan2(-ax, sqrt(ay² + az²)))`、`roll = degrees(atan2(ay, az))`。`REMOTE_SWAP_AXES` 預設為 `true`，對應 GY-521 在麵包板上旋轉 90°，讓手的 Pitch 取感測器 Roll，手的 Roll 取感測器 Pitch。主板方向係數維持 +1。角度依實際取樣間隔做 τ = 0.15 s 的一階低通，輸出正規化至 `[-180°, 180°)`。
 

@@ -192,3 +192,9 @@ S2 Mini IMU 模式依使用者確認的 90° 安裝預設交換 Pitch／Roll，�
 - 無線與 Wire1 共用加速度計公式、軸交換與 τ = 0.15 s 濾波。超過 80° 標為無效，回到範圍後須再次放開並按下。兩條路徑均提供每秒一次的 RAW 診斷。
 - Arduino-ESP32 3.3.12 使用 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware`，Flash 936,499 bytes、全域 RAM 47,860 bytes。`arduino-cli compile --fqbn esp32:esp32:lolin_s2_mini:CDCOnBoot=default firmware/remote_s2mini`，Flash 905,955 bytes、全域 RAM 74,588 bytes。兩板編譯期斷言覆蓋固定輸入、軸交換、80° 邊界、角度正規化與收斂。
 - Windows 專案 .venv 以 Matplotlib Agg 執行 `python -B -m pytest -q -p no:cacheprovider`，84 項通過。未燒錄，待實機驗證平放、前傾與左歪方向、30 秒漂移及越界後重按。
+
+
+### S2 Mini 模式記憶
+
+- `MODE TEST`／`MODE IMU` 存入 NVS，缺少設定時使用 `DefaultTestMode`。板載 LED 在 TEST 約每秒閃 1 次，IMU 約每秒閃 4 次。
+- Arduino-ESP32 3.3.12 使用 `arduino-cli compile --fqbn esp32:esp32:lolin_s2_mini:CDCOnBoot=default firmware/remote_s2mini` 編譯通過，Flash 907,755 bytes（69%）、全域 RAM 74,588 bytes（22%）。未燒錄，待用行動電源斷電重開，驗證模式恢復與 LED 閃爍。

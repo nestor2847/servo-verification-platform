@@ -1,9 +1,13 @@
 #include "config.h"
 #include "../remote_hand_imu.h"
+#include <Preferences.h>
 #include <WiFi.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
 #include <string.h>
+
+constexpr char ModeNamespace[] = "remote-s2mini";
+constexpr char ModeKey[] = "test-mode";
 
 static const uint8_t broadcast[6] = {255, 255, 255, 255, 255, 255};
 RemoteHand hand;
@@ -14,6 +18,20 @@ char line[24];
 size_t used = 0;
 bool overflow = false, rawEnabled = false;
 float pitch = 0, roll = 0;
+
+bool loadMode() {
+  Preferences preferences;
+  if (!preferences.begin(ModeNamespace, true)) return DefaultTestMode;
+  return preferences.getBool(ModeKey, DefaultTestMode);
+}
+
+bool saveMode(bool test) {
+  Preferences preferences;
+  if (!preferences.begin(ModeNamespace)) return false;
+  // 同一模式已存入時略過寫入；開機讀取本身不會新增資料。
+  if (preferences.isKey(ModeKey) && preferences.getBool(ModeKey, !test) == test) return true;
+  return preferences.putBool(ModeKey, test) == 1;
+}
 
 void selectMode(bool test) {
   testMode = test;
@@ -27,13 +45,18 @@ void selectMode(bool test) {
   Serial.println(testMode ? "OK MODE TEST" : "OK MODE IMU");
 }
 
+void changeMode(bool test) {
+  if (!saveMode(test)) Serial.println("WARN MODE NVS");
+  selectMode(test);
+}
+
 void pollMode() {
   for (int i = 0; i < 32 && Serial.available(); ++i) {
     const int c = Serial.read();
     if (c == '\n' || c == '\r') {
       line[used] = '\0';
-      if (!overflow && strcmp(line, "MODE TEST") == 0) selectMode(true);
-      else if (!overflow && strcmp(line, "MODE IMU") == 0) selectMode(false);
+      if (!overflow && strcmp(line, "MODE TEST") == 0) changeMode(true);
+      else if (!overflow && strcmp(line, "MODE IMU") == 0) changeMode(false);
       else if (!overflow && strcmp(line, "RAW ON") == 0) {
         rawEnabled = true;
         Serial.println("OK RAW ON");
@@ -69,7 +92,7 @@ void setup() {
     if (!radioReady) esp_now_deinit();
   }
   if (!radioReady) Serial.println("ERR ESPNOW");
-  selectMode(DefaultTestMode);
+  selectMode(loadMode());
 }
 
 void loop() {
@@ -112,7 +135,9 @@ void loop() {
   } else {
     ++failed;
   }
-  digitalWrite(LED_BUILTIN, radioReady && ((now / 250) % 2));
+  // 閃爍只表示目前模式，ESP-NOW 狀態由序列埠回報。
+  const uint32_t ledHalfPeriodMs = testMode ? 500 : 120;
+  digitalWrite(LED_BUILTIN, ((now - modeStart) / ledHalfPeriodMs) % 2 == 0 ? HIGH : LOW);
   if (now - lastStatus >= 1000) {
     lastStatus = now;
     Serial.printf("MODE=%s TX=%lu ERR=%lu P=%.2f R=%.2f SENSOR=%s\n", testMode ? "TEST" : "IMU",
