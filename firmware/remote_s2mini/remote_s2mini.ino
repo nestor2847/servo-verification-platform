@@ -91,8 +91,9 @@ void loop() {
       valid = hand.sample(now);
       imuReady = valid;
       if (valid) {
-        pitch = hand.pitch();
-        roll = hand.roll();
+        // 只在送出前交換安裝方向，保留原符號與 TEST 模式。
+        pitch = REMOTE_SWAP_AXES ? hand.roll() : hand.pitch();
+        roll = REMOTE_SWAP_AXES ? hand.pitch() : hand.roll();
         pressed = hand.button();
       }
     }

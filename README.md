@@ -73,7 +73,11 @@ TRACK 抬頭補償預設 8°，方向反轉時以 300 ms 線性加減。比較 m
 | LOLIN S2 Mini（無線遙控） | GPIO33 | GPIO35 | GPIO16 |
 | 主板 ESP32（有線備案，Wire1） | GPIO25 | GPIO26 | GPIO27 |
 
-GY-521 使用 3.3 V／GND，AD0 使用預設 0x68。S2 Mini 板載 LED 為 GPIO15。S2 Mini 使用 USB 或行動電源供電，預設 MODE TEST，不需感測器或按鈕。零件備齊後在 S2 Mini 的 115200 baud USB 序列埠輸入 MODE IMU；MODE TEST 可切回模擬。可按下按鈕後小幅抬起前端或往右傾斜確認方向，必要時修改主板 REMOTE_PITCH_SIGN／REMOTE_ROLL_SIGN。
+GY-521 使用 3.3 V／GND，AD0 使用預設 0x68。S2 Mini 板載 LED 為 GPIO15。S2 Mini 使用 USB 或行動電源供電，預設 MODE TEST，不需感測器或按鈕。零件備齊後在 S2 Mini 的 115200 baud USB 序列埠輸入 MODE IMU；MODE TEST 可切回模擬。
+
+S2 Mini 的 `firmware/remote_s2mini/config.h` 內 `REMOTE_SWAP_AXES` 預設為 `true`，對應 GY-521 在麵包板上旋轉 90° 的安裝：手的 Pitch 取感測器 Roll，手的 Roll 取感測器 Pitch。若改回原本的安裝方向，可設為 `false`。主板 `REMOTE_PITCH_SIGN`、`REMOTE_ROLL_SIGN` 維持 +1。
+
+驗證時切到 `MODE IMU`，固定桌上型雲台，放開後再按住按鈕。以小幅動作確認前傾時手的 Pitch 為負、雲台低頭；左歪時手的 Roll 為負、雲台左轉。S2 Mini USB 狀態行的 P／R 或遙控監看畫面可用來核對。
 
 ESP-NOW 兩端預設頻道 1，主板會鎖定第一個合法 MAC，或以 REMOTE_PEER_MAC 指定。配對只比對來源地址，廣播封包未加密。RX_LOSS 是接收序號缺口的估計值，包含主迴圈來不及取出的快照；超過斷線門檻重新接收時使用新序號基準。STATUS 另提供 TEST，讓 Python 保留規格的 $R 封包格式。
 

@@ -183,3 +183,5 @@ PWM 慢呼叫診斷分別記錄各軸單次 ledcWrite、整段 flushPwm、三個
 - LOLIN S2 Mini 使用 `arduino-cli compile --fqbn esp32:esp32:lolin_s2_mini:CDCOnBoot=default firmware/remote_s2mini` 成功，Flash 905,531 bytes、全域 RAM 74,572 bytes。
 - Windows 專案 .venv、Matplotlib Agg，以 `python -B -m pytest -q` 執行 84 項通過，含原有 71 項及 FakeDevice 遙控斷線、重按與 CSV／報告回歸。C++ 編譯斷言另驗證封包格式、deadman、200 ms 邊界、死區與相對角度限制。
 - 本次未燒錄或實機驗證。待測無線 TEST、斷線復連、距離與 RSSI、遙控 ON／OFF 取樣率比較、有線與 IMU。
+
+S2 Mini IMU 模式依使用者確認的 90° 安裝預設交換 Pitch／Roll，腳位與方向符號維持。使用 Arduino-ESP32 3.3.12 執行 `arduino-cli compile --fqbn esp32:esp32:lolin_s2_mini:CDCOnBoot=default firmware/remote_s2mini`，成功，Flash 905,531 bytes、全域 RAM 74,572 bytes。新版未燒錄。
