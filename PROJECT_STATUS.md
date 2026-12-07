@@ -148,3 +148,11 @@ arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware
 - 已封存四組飛行劇本與一組 yawtest。使用者觀察抬頭少約 8～10°，舵盤螺絲鎖緊後一度堵轉過熱，調整後恢復。Yaw 功能測試 PASS、反應皆為 32 ms。詳見 [飛行實測報告](docs/TEST_REPORT_2026-12-06_FLIGHT.md)。
 - TRACK 限抬頭方向補償，預設 8°；可用 BACKLASH 調至 0～15°。cmdP 仍記錄原始目標。Yaw 暫用 0.48°／命令度，待外部量具驗證。
 - Windows 專案 .venv 使用 Matplotlib Agg 執行 `python -B -m pytest -q`，65 項通過。ESP32 Dev Module 以既有 Arduino-ESP32 core 3.3.12 編譯成功，Flash 318,147 bytes（24%）、全域 RAM 23,880 bytes（7%）。新版未燒錄，待實測機構行程、補償效果與 Yaw 回正。
+
+
+### TRACK 補償漸變、取樣隔離與 Ctrl+C（2026-12-07，Perth）
+
+- 12/7 實測 8° 補償的 Pitch RMSE 1.03°、最大誤差 3.36°，低於 7° 補償的 1.18°／5.03°，因此保留預設 8°。兩組補償紀錄分別為 79.26／78.08 Hz、序號連續、裝置最大間隔 37 ms。
+- TRACK 補償改用 300 ms 連續漸變。LEDC 寫入及遙測格式化／UART 寫入已移到背景工作，TIMING 回報各段最長耗時與跳過時槽、傳送丟棄。舊紀錄無逐段耗時，確切阻塞點與新版實機 100 Hz 待驗證。
+- Windows 專案 .venv 使用 Matplotlib Agg 執行 `python -B -m pytest -q`，71 項通過。以 FakeDevice／TkAgg 在 monitor 觸發 SIGINT，正常回報資料摘要及「已中止」，並嘗試送 STREAM OFF、HOME，裝置已關閉。
+- ESP32 Dev Module、Arduino-ESP32 core 3.3.12 以 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware` 編譯成功。Flash 319,487 bytes（24%）、全域 RAM 23,944 bytes（7%）。背景工作堆疊及佇列另使用執行期記憶體。未燒錄。

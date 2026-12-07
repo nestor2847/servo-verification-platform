@@ -5,6 +5,25 @@
 #include <stdlib.h>
 #include <string.h>
 
+bool Protocol::begin() {
+  txQueue_ = xQueueCreate(24, sizeof(Telemetry));
+  if (!txQueue_) return false;
+  if (xTaskCreatePinnedToCore(txWorker, "uart-telemetry", 4096, this, 1,
+                             nullptr, portNUM_PROCESSORS > 1 ? 1 - xPortGetCoreID() : 0) == pdPASS) return true;
+  vQueueDelete(txQueue_);
+  txQueue_ = nullptr;
+  return false;
+}
+
+void Protocol::recordSampleTiming(uint32_t slots, uint32_t imuUs) {
+  skippedSlots_ += slots - 1;
+  if (imuUs > maxImuUs_) maxImuUs_ = imuUs;
+}
+
+void Protocol::recordPollTiming(uint32_t elapsedUs) {
+  if (elapsedUs > maxPollUs_) maxPollUs_ = elapsedUs;
+}
+
 static bool trackNumber(const char* text, float& number) {
   char* end = nullptr;
   errno = 0;
@@ -17,6 +36,7 @@ void Protocol::poll(uint32_t now, ServoCtrl& servo, const ImuMpu6050& imu, Attit
   if (!imu.ready()) tracking_ = false;
   if (tracking_ && now - lastTrackMs_ > Config::TrackTimeoutMs) {
     tracking_ = false;
+    servo.holdTrack(now);
     Serial.println("WARN TRACK TIMEOUT");
   }
   // 每次只處理有限字元，避免串列資料淹沒取樣；過長行整行丟棄。
@@ -45,6 +65,13 @@ void Protocol::command(uint32_t now, ServoCtrl& servo, const ImuMpu6050& imu, At
   const char* extra = strtok_r(nullptr, " \t", &state);
   if (!verb) return;
 
+  if (!arg && strcmp(verb, "TIMING") == 0) {
+    Serial.printf("OK TIMING TRACK_US=%lu POLL_US=%lu PWM_US=%lu IMU_US=%lu TX_US=%lu SKIP=%lu TX_DROP=%lu\n",
+                  (unsigned long)maxTrackUs_, (unsigned long)maxPollUs_,
+                  (unsigned long)servo.maxPwmUs(), (unsigned long)maxImuUs_,
+                  (unsigned long)maxTxUs_.load(), (unsigned long)skippedSlots_, (unsigned long)txDrops_);
+    return;
+  }
   if (!arg && strcmp(verb, "STATUS") == 0) {
     Serial.printf("OK STATUS P=%.2f Y=%.2f SERVO_P=%.6g OUT_P=%.6g SERVO_Y=%.6g IMU=%s WHO_AM_I=0x%02X ZERO=%s pitch0=%.2f roll0=%.2f gyroBias=%.2f,%.2f,%.2f BACKLASH=%.3f\n",
                   servo.targetPitch(), servo.targetYaw(), servo.pitchCommand(), servo.pitchOutput(),
@@ -60,16 +87,19 @@ void Protocol::command(uint32_t now, ServoCtrl& servo, const ImuMpu6050& imu, At
     return;
   }
   if (strcmp(verb, "TRACK") == 0 && arg && value && !extra) {
+    const uint32_t started = micros();
     float pitch, yaw;
     if (!trackNumber(arg, pitch) || !trackNumber(value, yaw)) Serial.println("ERR RANGE");
     else if (!imu.ready()) Serial.println("ERR IMU");
     else if (!servo.ready()) Serial.println("ERR SERVO");
     else if (attitude.busy()) Serial.println("ERR ZERO busy");
-    else if (!servo.track(pitch, yaw)) Serial.println("ERR RANGE");
+    else if (!servo.track(pitch, yaw, now)) Serial.println("ERR RANGE");
     else {
       lastTrackMs_ = now;
       tracking_ = true;
     }
+    const uint32_t elapsed = micros() - started;
+    if (elapsed > maxTrackUs_) maxTrackUs_ = elapsed;
     return;
   }
   if (!arg && strcmp(verb, "HOME") == 0) {
@@ -93,6 +123,10 @@ void Protocol::command(uint32_t now, ServoCtrl& servo, const ImuMpu6050& imu, At
   }
   if (arg && !value && strcmp(verb, "STREAM") == 0) {
     if (strcmp(arg, "ON") == 0 || strcmp(arg, "OFF") == 0) {
+      if (strcmp(arg, "ON") == 0 && !txQueue_) {
+        Serial.println("ERR STREAM unavailable");
+        return;
+      }
       stream_ = strcmp(arg, "ON") == 0;
       Serial.printf("OK STREAM %s\n", arg);
       return;
@@ -126,8 +160,23 @@ void Protocol::command(uint32_t now, ServoCtrl& servo, const ImuMpu6050& imu, At
 
 void Protocol::sample(uint32_t now, const ImuSample& s, const ServoCtrl& servo, const Attitude& a) {
   if (!stream_) return;
-  Serial.printf("$D,%lu,%lu,%.2f,%.2f,%d,%d,%d,%.2f,%.2f,%.2f,%.2f,%.2f\n",
-                static_cast<unsigned long>(sequence_++), static_cast<unsigned long>(now),
-                servo.targetPitch(), servo.targetYaw(), s.ax, s.ay, s.az,
-                s.gx - a.biasX(), s.gy - a.biasY(), s.gz - a.biasZ(), a.roll(), a.pitch());
+  const Telemetry data{sequence_++, now, servo.targetPitch(), servo.targetYaw(), s.ax, s.ay, s.az,
+                       s.gx - a.biasX(), s.gy - a.biasY(), s.gz - a.biasZ(), a.roll(), a.pitch()};
+  // 取樣端只排入快照，不等待 UART 或字串格式化。佇列滿時保留序號缺口。
+  if (xQueueSend(txQueue_, &data, 0) != pdTRUE) ++txDrops_;
+}
+
+
+void Protocol::txWorker(void* context) {
+  auto& self = *static_cast<Protocol*>(context);
+  Telemetry data;
+  while (true) {
+    if (xQueueReceive(self.txQueue_, &data, portMAX_DELAY) != pdTRUE) continue;
+    const uint32_t start = micros();
+    Serial.printf("$D,%lu,%lu,%.2f,%.2f,%d,%d,%d,%.2f,%.2f,%.2f,%.2f,%.2f\n",
+                  (unsigned long)data.seq, (unsigned long)data.stamp, data.cmdP, data.cmdY,
+                  data.ax, data.ay, data.az, data.gx, data.gy, data.gz, data.roll, data.pitch);
+    const uint32_t elapsed = micros() - start;
+    if (elapsed > self.maxTxUs_.load()) self.maxTxUs_.store(elapsed);
+  }
 }

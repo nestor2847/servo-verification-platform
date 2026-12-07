@@ -50,3 +50,6 @@ python uav_hw_v8.py flight --port COM5 --interactive
 在 monitor 可輸入 `BACKLASH 8`（0～15°）調整 TRACK 抬頭補償，再以 `STATUS` 確認。同一輪上電可從設定後的 monitor 切換到 flight，飛行報告開頭會記錄開始時的補償值。monitor 手動送 TRACK 不等待 ACK，指令逾時只顯示警告。鍵盤模式的報告圖用小標記表示按鍵時刻，劇本圖仍以底色區分各段。
 
 Yaw 比例暫採 0.48°／命令度，取自陀螺儀積分推估，仍需外部量具驗證。[飛行與 Yaw 實測報告](docs/TEST_REPORT_2026-12-06_FLIGHT.md)
+
+
+TRACK 抬頭補償預設 8°，方向反轉時以 300 ms 線性加減。比較 monitor 與 flight 的取樣率時，可在 monitor 輸入 `TIMING` 查看韌體自上電以來的各階段最大耗時、跳過時槽和傳送佇列丟棄。Ctrl+C 會讓 GUI 在安全點退出，連線模式會嘗試送 STREAM OFF、HOME，關閉序列埠並印出資料摘要。

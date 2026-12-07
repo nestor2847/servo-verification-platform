@@ -35,6 +35,14 @@ static constexpr float compensatedPitch(float target, bool rising, float backlas
   return constrain(target + (rising ? backlash : 0.0f), PitchMin, PitchMax);
 }
 
+static constexpr float rampValue(float from, float to, uint32_t elapsed) {
+  return elapsed >= PitchTrackRampMs ? to : from + (to - from) * (float(elapsed) / PitchTrackRampMs);
+}
+
+static_assert(rampValue(0, 8, 0) == 0 && rampValue(0, 8, PitchTrackRampMs / 2) == 4 &&
+              rampValue(0, 8, PitchTrackRampMs) == 8, "TRACK ramp up");
+static_assert(rampValue(8, 0, PitchTrackRampMs / 2) == 4 &&
+              rampValue(8, 0, PitchTrackRampMs) == 0, "TRACK ramp down");
 static_assert(pitchRising(false, 0, 1) && pitchRising(true, 1, 1), "TRACK upward and hold");
 static_assert(!pitchRising(true, 1, 0) && !pitchRising(false, 0, 0), "TRACK downward and hold");
 static_assert(compensatedPitch(10, true, 8) == 18 && compensatedPitch(10, false, 8) == 10,
@@ -47,7 +55,31 @@ static_assert(integerDuty(90) == 4915 && integerDuty(115) == 5367, "Legacy HOME 
 static_assert(trackDuty(-500.0f) == 1638 && trackDuty(500.0f) == 7864, "TRACK pulse limits");
 
 void ServoCtrl::write(int pin, int command) {
-  ledcWrite(pin, integerDuty(command));
+  const uint32_t duty = integerDuty(command);
+  if (pin == PitchPin) emitPwm(duty, requestedPwm_.yaw);
+  else emitPwm(requestedPwm_.pitch, duty);
+}
+
+void ServoCtrl::emitPwm(uint32_t pitchDuty, uint32_t yawDuty) {
+  if (requestedPwm_.pitch == pitchDuty && requestedPwm_.yaw == yawDuty) return;
+  requestedPwm_ = {pitchDuty, yawDuty};
+  // LEDC 更新不在取樣迴圈內等待；長度一的佇列只保留最新輸出。
+  xQueueOverwrite(pwmQueue_, &requestedPwm_);
+}
+
+void ServoCtrl::pwmWorker(void* context) {
+  auto& self = *static_cast<ServoCtrl*>(context);
+  PwmFrame previous{};
+  PwmFrame next;
+  while (true) {
+    if (xQueueReceive(self.pwmQueue_, &next, portMAX_DELAY) != pdTRUE) continue;
+    const uint32_t start = micros();
+    if (next.pitch && next.pitch != previous.pitch) ledcWrite(PitchPin, next.pitch);
+    if (next.yaw && next.yaw != previous.yaw) ledcWrite(YawPin, next.yaw);
+    previous = next;
+    const uint32_t elapsed = micros() - start;
+    if (elapsed > self.maxPwmUs_.load()) self.maxPwmUs_.store(elapsed);
+  }
 }
 
 bool ServoCtrl::begin(uint32_t now) {
@@ -57,6 +89,15 @@ bool ServoCtrl::begin(uint32_t now) {
   if (!ready_) {
     if (yawAttached) ledcDetach(YawPin);
     if (pitchAttached) ledcDetach(PitchPin);
+    return false;
+  }
+  pwmQueue_ = xQueueCreate(1, sizeof(PwmFrame));
+  if (!pwmQueue_ || xTaskCreatePinnedToCore(pwmWorker, "servo-pwm", 3072, this, 2,
+                                          nullptr, portNUM_PROCESSORS > 1 ? 1 - xPortGetCoreID() : 0) != pdPASS) {
+    if (pwmQueue_) vQueueDelete(pwmQueue_);
+    ready_ = false;
+    ledcDetach(YawPin);
+    ledcDetach(PitchPin);
     return false;
   }
   setYaw(YawCenter);
@@ -73,7 +114,7 @@ bool ServoCtrl::atHome() const {
 }
 
 void ServoCtrl::setPitch(int command, uint32_t now) {
-  trackPitchRising_ = false;
+  resetTrack();
   // 重複同一目標不會重設計時。新目標依當下實際輸出的命令重新判斷。
   if (approach_ && command == pitchTarget_) return;
   pitchTarget_ = command;
@@ -85,7 +126,7 @@ void ServoCtrl::setPitch(int command, uint32_t now) {
 }
 
 void ServoCtrl::setYaw(int command) {
-  trackPitchRising_ = false;
+  resetTrack();
   yawTarget_ = command;
   write(YawPin, command);
 }
@@ -97,7 +138,13 @@ void ServoCtrl::home(uint32_t now) {
   setPitch(PitchCenter, now);
 }
 
+void ServoCtrl::resetTrack() {
+  trackActive_ = trackPitchRising_ = false;
+  rampFrom_ = rampTo_ = appliedBacklash_ = 0;
+}
+
 void ServoCtrl::update(uint32_t now) {
+  if (trackActive_ && now - lastTrackPwm_ >= TrackPwmMs) applyTrack(now);
   if (!approach_ || now - approachStart_ < OvershootMs) return;
   pitchOutput_ = pitchTarget_;
   write(PitchPin, static_cast<int>(pitchTarget_));
@@ -125,7 +172,7 @@ bool ServoCtrl::setBacklash(float degrees) {
   return true;
 }
 
-bool ServoCtrl::track(float pitch, float yaw) {
+bool ServoCtrl::track(float pitch, float yaw, uint32_t now) {
   // 兩軸都合法才接受；取消未完成的單向趨近，直接更新 PWM。
   if (!ready_ || !isfinite(pitch) || !isfinite(yaw) ||
       pitch < PitchMin || pitch > PitchMax || yaw < YawMin || yaw > YawMax) return false;
@@ -134,12 +181,34 @@ bool ServoCtrl::track(float pitch, float yaw) {
   trackPitchRising_ = pitchRising(trackPitchRising_, pitchDeg_, pitch);
   pitchDeg_ = pitch;
   yawDeg_ = yaw;
-  const float output = compensatedPitch(pitch, trackPitchRising_, backlashDeg_);
-  pitchOutput_ = pitchTarget_ = constrain(pitchServo(output), float(RawMin), float(RawMax));
-  yawTarget_ = yawServo(yaw);
-  ledcWrite(PitchPin, trackDuty(pitchOutput_));
-  ledcWrite(YawPin, trackDuty(yawTarget_));
+  const float desired = trackPitchRising_ ? backlashDeg_ : 0.0f;
+  if (desired != rampTo_) {
+    // 方向再切換時從當前補償值起算，避免中途反向跳動。
+    rampFrom_ = rampValue(rampFrom_, rampTo_, now - rampStart_);
+    rampTo_ = desired;
+    rampStart_ = now;
+  }
+  if (!trackActive_) {
+    trackActive_ = true;
+    applyTrack(now);
+  }
   return true;
+}
+
+void ServoCtrl::holdTrack(uint32_t now) {
+  // 逾時後不再推進漸變，也不讓停留期間改變恢復時的補償值。
+  rampFrom_ = rampTo_ = appliedBacklash_;
+  rampStart_ = now;
+  trackActive_ = false;
+}
+
+void ServoCtrl::applyTrack(uint32_t now) {
+  lastTrackPwm_ = now;
+  appliedBacklash_ = rampValue(rampFrom_, rampTo_, now - rampStart_);
+  const float output = compensatedPitch(pitchDeg_, true, appliedBacklash_);
+  pitchOutput_ = pitchTarget_ = constrain(pitchServo(output), float(RawMin), float(RawMax));
+  yawTarget_ = yawServo(yawDeg_);
+  emitPwm(trackDuty(pitchOutput_), trackDuty(yawTarget_));
 }
 
 bool ServoCtrl::raw(char axis, int command, uint32_t now) {

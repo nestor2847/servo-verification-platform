@@ -177,3 +177,70 @@ def test_interactive_key_presses_use_discrete_plot_marks():
     assert axis.lines[0].get_marker() == "v"
     assert list(axis.lines[0].get_xdata()) == [0.25, 1, 2]
     assert [text.get_text() for text in axis.texts] == ["W", "Space", "Esc"]
+
+
+@pytest.mark.parametrize(("mode", "extra"), [
+    ("monitor", []), ("autotest", []), ("yawtest", []), ("flight", ["--interactive"]),
+])
+def test_ctrl_c_still_sends_cleanup_and_prints_summary(tmp_path, monkeypatch, capsys, mode, extra):
+    import signal
+
+    original_run = v8.run
+
+    class InterruptedDevice(FakeDevice):
+        def write(self, text):
+            super().write(text)
+            if text == "STREAM ON":
+                signal.raise_signal(signal.SIGINT)
+
+    device = InterruptedDevice(zero_message=False)
+    monkeypatch.setattr(v8, "run", lambda args, *, interrupt:
+                        original_run(args, lambda *_: device, label="模擬", interrupt=interrupt))
+    original_handler = signal.getsignal(signal.SIGINT)
+    assert v8.main([mode, "--port", "FAKE", "--out", str(tmp_path), *extra]) == 130
+    assert device.commands[-2:] == ["STREAM OFF", "HOME"] and device.closed
+    assert signal.getsignal(signal.SIGINT) == original_handler
+    captured = capsys.readouterr()
+    assert captured.out.endswith("已中止\n") and "總行數" in captured.out
+    assert captured.err == ""
+
+
+def test_interrupt_during_tk_teardown_hides_only_related_error(monkeypatch, capsys):
+    import threading
+    from matplotlib import pyplot as plt
+
+    tkinter = pytest.importorskip("tkinter")
+    interrupt = threading.Event()
+
+    def fail_during_close():
+        interrupt.set()
+        raise tkinter.TclError('image "pyimage3" does not exist')
+
+    monkeypatch.setattr(plt, "show", fail_during_close)
+    with pytest.raises(KeyboardInterrupt):
+        v8.display([], live=True, interrupt=interrupt)
+    assert "pyimage" not in capsys.readouterr().err
+
+    def fail_normally():
+        raise tkinter.TclError("unrelated Tk error")
+
+    monkeypatch.setattr(plt, "show", fail_normally)
+    with pytest.raises(tkinter.TclError, match="unrelated"):
+        v8.display([], live=True)
+
+
+def test_replay_ctrl_c_prints_summary_without_opening_serial(tmp_path, monkeypatch, capsys):
+    import signal
+
+    path = tmp_path / "raw.csv"
+    path.write_text(",".join(v8.RAW_FIELDS) + "\n0,1,10,0,0,0,0,0,0,0,0,0,0\n", encoding="utf-8")
+    def stop(*args, **kwargs):
+        signal.raise_signal(signal.SIGINT)
+        assert kwargs["interrupt"].is_set()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(v8, "display", stop)
+    assert v8.main(["replay", str(path), "--out", str(tmp_path / "out")]) == 130
+    result = capsys.readouterr()
+    assert "有效資料 1" in result.out and result.out.endswith("已中止\n")
+    assert result.err == ""
