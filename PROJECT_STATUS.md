@@ -172,3 +172,5 @@ arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware
 - 核對 Arduino-ESP32 3.3.12 與 ESP-IDF LEDC 實作，普通 duty 寫入在下一 PWM 週期生效，呼叫沒有為此輪詢等待週期邊界。驅動有臨界區，且 fade 啟用時有等待路徑，本專題未啟用 fade。37 ms 的確切等待來源仍待定位。[Arduino-ESP32 原始碼](https://github.com/espressif/arduino-esp32/blob/3.3.12/cores/esp32/esp32-hal-ledc.c) [ESP-IDF LEDC 說明](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/peripherals/ledc.html)
 - 每軸只在 duty 改變且離上次呼叫已滿 20,000 µs 時寫入，等待期間保留最新目標。TIMING 新增各軸呼叫次數與起始間隔的最小值。資料輸出沿用同步方式。編譯檢查重複 duty、20,000 µs 門檻與 micros 回捲。
 - Windows 專案 .venv 以 Matplotlib Agg 執行 `python -B -m pytest -q`，71 項通過。ESP32 Dev Module／Arduino-ESP32 core 3.3.12 執行 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware` 成功，Flash 319,547 bytes（24%）、全域 RAM 24,008 bytes（7%）。本機只偵測到藍牙 COM 埠，未燒錄，待實機比較 TIMING 與零掉包。
+
+PWM 慢呼叫診斷分別記錄各軸單次 ledcWrite、整段 flushPwm、三個慢呼叫門檻與最慢一次的軸和 duty。ESP32 Dev Module／Arduino-ESP32 core 3.3.12 執行 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware` 成功，Flash 320,027 bytes（24%）、全域 RAM 24,040 bytes（7%）。本次未燒錄。

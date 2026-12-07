@@ -69,16 +69,27 @@ void Protocol::command(uint32_t now, ServoCtrl& servo, const ImuMpu6050& imu, At
       return;
     }
     if (!arg) {
+      const auto& pitchSlow = servo.pitchSlowCalls();
+      const auto& yawSlow = servo.yawSlowCalls();
+      const auto& worst = servo.worstPwmCall();
       Serial.printf("OK TIMING TRACK_US=%lu POLL_US=%lu PWM_US=%lu PWM_P_US=%lu PWM_Y_US=%lu "
                     "IMU_US=%lu FMT_US=%lu TX_US=%lu SKIP=%lu TX_DROP=%lu "
-                    "PWM_P_N=%lu PWM_Y_N=%lu PWM_P_MIN_US=%lu PWM_Y_MIN_US=%lu\n",
+                    "PWM_P_N=%lu PWM_Y_N=%lu PWM_P_MIN_US=%lu PWM_Y_MIN_US=%lu "
+                    "PWM_P_GT1MS=%lu PWM_P_GT5MS=%lu PWM_P_GT20MS=%lu "
+                    "PWM_Y_GT1MS=%lu PWM_Y_GT5MS=%lu PWM_Y_GT20MS=%lu "
+                    "PWM_WORST_AXIS=%c PWM_WORST_US=%lu PWM_WORST_OLD=%lu PWM_WORST_NEW=%lu\n",
                     (unsigned long)maxTrackUs_, (unsigned long)maxPollUs_,
                     (unsigned long)servo.maxPwmUs(), (unsigned long)servo.maxPitchPwmUs(),
                     (unsigned long)servo.maxYawPwmUs(), (unsigned long)maxImuUs_,
                     (unsigned long)maxFormatUs_, (unsigned long)maxTxUs_,
                     (unsigned long)skippedSlots_, (unsigned long)txDrops_,
                     (unsigned long)servo.pitchPwmCalls(), (unsigned long)servo.yawPwmCalls(),
-                    (unsigned long)servo.minPitchPwmGapUs(), (unsigned long)servo.minYawPwmGapUs());
+                    (unsigned long)servo.minPitchPwmGapUs(), (unsigned long)servo.minYawPwmGapUs(),
+                    (unsigned long)pitchSlow.over1Ms, (unsigned long)pitchSlow.over5Ms,
+                    (unsigned long)pitchSlow.over20Ms, (unsigned long)yawSlow.over1Ms,
+                    (unsigned long)yawSlow.over5Ms, (unsigned long)yawSlow.over20Ms,
+                    worst.axis, (unsigned long)worst.elapsedUs, (unsigned long)worst.oldDuty,
+                    (unsigned long)worst.newDuty);
       return;
     }
   }

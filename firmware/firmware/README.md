@@ -57,8 +57,10 @@ monitor 可送 `TIMING` 檢查從開機或上次 `TIMING RESET` 起至今的統�
 |---|---|
 | TRACK_US | 處理一條 TRACK 指令的最長時間 |
 | POLL_US | 一次串列輪詢及其指令處理的最長時間 |
-| PWM_US | 一次 PWM 更新的最長總耗時 |
-| PWM_P_US、PWM_Y_US | Pitch／Yaw 各自一次 ledcWrite 的最長耗時 |
+| PWM_US | 一次有呼叫 ledcWrite 的 flushPwm 最長總耗時，含兩軸檢查、驅動呼叫、診斷與輸出狀態更新 |
+| PWM_P_US、PWM_Y_US | 各軸只包住單次 ledcWrite 呼叫的最大耗時，含驅動內等待 |
+| PWM_P_GT1MS／GT5MS／GT20MS、PWM_Y_GT1MS／GT5MS／GT20MS | 各軸嚴格超過 1、5、20 ms 的累計次數，門檻可重疊 |
+| PWM_WORST_AXIS／US／OLD／NEW | 兩軸最慢的單次 ledcWrite 的軸（P 或 Y）、耗時、前一次成功寫入的 duty、本次要求的 duty。尚無呼叫時軸為 - |
 | PWM_P_N、PWM_Y_N | Pitch／Yaw 各自累計 ledcWrite 呼叫次數 |
 | PWM_P_MIN_US、PWM_Y_MIN_US | reset 後同一軸相鄰兩次呼叫開始的最短間隔（微秒），少於兩次時為 0 |
 | IMU_US | 一次 IMU 輪詢的最長時間 |

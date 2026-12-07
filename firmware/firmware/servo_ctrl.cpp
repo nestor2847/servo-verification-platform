@@ -66,6 +66,7 @@ static_assert(pwmDue(43, 42, true, PwmPeriodUs - 1, UINT32_MAX), "micros rollove
 
 void ServoCtrl::flushChannel(int pin, PwmChannel& channel) {
   if (channel.requested == channel.written) return;
+  // 此時戳用於限頻與呼叫間隔，早於實際 ledcWrite 計時點。
   const uint32_t now = micros();
   if (!pwmDue(channel.requested, channel.written, channel.hasCalled, now, channel.lastCallUs)) return;
   // 各軸獨立限頻；只取最新要求，驅動程式失敗也等下一週期才重試。
@@ -76,13 +77,26 @@ void ServoCtrl::flushChannel(int pin, PwmChannel& channel) {
   channel.lastCallUs = now;
   channel.hasCalled = true;
   ++channel.calls;
-  if (ledcWrite(pin, channel.requested)) channel.written = channel.requested;
-  const uint32_t elapsed = micros() - now;
+  const uint32_t oldDuty = channel.written;
+  const uint32_t newDuty = channel.requested;
+  // 只包住 ledcWrite 本身，包含驅動內鎖及排程等待；不含前後狀態與統計更新。
+  const uint32_t writeStart = micros();
+  const bool written = ledcWrite(pin, newDuty);
+  const uint32_t elapsed = micros() - writeStart;
+  if (written) channel.written = newDuty;
+
   if (elapsed > channel.maxUs) channel.maxUs = elapsed;
+  if (elapsed > 1000) ++channel.slow.over1Ms;
+  if (elapsed > 5000) ++channel.slow.over5Ms;
+  if (elapsed > 20000) ++channel.slow.over20Ms;
+  if (worstPwmCall_.axis == '-' || elapsed > worstPwmCall_.elapsedUs) {
+    worstPwmCall_ = {elapsed, oldDuty, newDuty, pin == PitchPin ? 'P' : 'Y'};
+  }
 }
 
 void ServoCtrl::flushPwm() {
   const uint32_t calls = pitchPwm_.calls + yawPwm_.calls;
+  // 整段 flush 含兩軸節流檢查、ledcWrite、診斷與輸出狀態更新；不含取樣或 UART。
   const uint32_t start = micros();
   flushChannel(PitchPin, pitchPwm_);
   flushChannel(YawPin, yawPwm_);
@@ -98,6 +112,9 @@ void ServoCtrl::flushPwm() {
 
 void ServoCtrl::resetTiming() {
   maxPwmUs_ = 0;
+  worstPwmCall_ = {};
+  pitchPwm_.slow = {};
+  yawPwm_.slow = {};
   // 清統計時保留各軸最近呼叫時間，避免 RESET 讓節流提前解除。
   pitchPwm_.calls = pitchPwm_.maxUs = pitchPwm_.minGapUs = 0;
   yawPwm_.calls = yawPwm_.maxUs = yawPwm_.minGapUs = 0;
