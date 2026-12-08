@@ -45,6 +45,8 @@ def parse_line(line, pc_time=0.0):
     line = line.strip()
     if line.startswith(("OK ", "ERR ", "WARN ")) or line in ("OK", "ERR"):
         return line
+    if line.startswith("$R,") or line == "$R":
+        return None
     parts = line.split(",")
     if parts[0] != "$D":
         if line.startswith("$D"):
