@@ -35,6 +35,7 @@ class ServoCtrl {
   void resetTiming();
   bool setBacklash(float degrees);
   float backlash() const { return backlashDeg_; }
+  float effectiveTrackBacklash() const { return effectiveTrackBacklash_; }
   float targetPitch() const { return pitchDeg_; }
   float targetYaw() const { return yawDeg_; }
   float pitchCommand() const { return pitchTarget_; }
@@ -62,6 +63,7 @@ class ServoCtrl {
   float requestedPitchOutput_ = Config::PitchCenter;
   bool ready_ = false, approach_ = false, trackPitchRising_ = false, trackActive_ = false;
   float rampFrom_ = 0, rampTo_ = 0, appliedBacklash_ = 0, requestedBacklash_ = 0;
+  float effectiveTrackBacklash_ = 0;
   uint32_t rampStart_ = 0, lastTrackCalcMs_ = 0;
   float backlashDeg_ = Config::PitchTrackBacklashDeg;
   float pitchTarget_ = Config::PitchCenter, pitchOutput_ = Config::PitchCenter;

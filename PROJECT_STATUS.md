@@ -212,3 +212,9 @@ S2 Mini IMU 模式依使用者確認的 90° 安裝預設交換 Pitch／Roll，�
 - 兩條遙控路徑分開回報按鈕與感測器狀態，共用 0.25 g 動態判定、300 ms 動態寬限及 200 ms 濾波角度越界寬限。報告從 20 Hz 的 active 下降沿分類控制中斷。S2 Mini 另提供去彈跳計數。主板可接收舊版無線封包，完整資料需要兩板都更新。
 - Arduino-ESP32 3.3.12 執行 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware` 與 `arduino-cli compile --fqbn esp32:esp32:lolin_s2_mini:CDCOnBoot=default firmware/remote_s2mini` 均通過。主板 Flash 937,347 bytes、全域 RAM 47,956 bytes。S2 Mini Flash 908,319 bytes、全域 RAM 74,652 bytes。 編譯期測試驗證動態與越界門檻、按鈕診斷及感測器無效後的重按條件。
 - Windows 專案 .venv 使用 Matplotlib Agg 執行 `python -B -m pytest -q -p no:cacheprovider`，89 項通過。未燒錄，待驗證實機快速揮動、越界後重新按下，以及按鈕與感測器各自的中斷計數。
+
+
+### TRACK Pitch 伺服輸出界限
+
+- 使用者目標維持 −40°～+30°。補償後伺服輸出在 cmd 12～約 166.92 之間限制，前者源自 ANGLE 預定位已使用的單向趨近，後者對應原本 −40° 的低頭行程。`STATUS` 的 `TRACK_COMP` 與 `OUT_P` 顯示實際補償及已寫入 cmd。
+- Arduino-ESP32 3.3.12 使用 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware` 編譯通過，Flash 937,435 bytes、全域 RAM 47,972 bytes。編譯期測試確認預設補償下 +22°～+30° 的 cmd 與 duty 逐步變化、cmd 12 下限和低頭端界限。Windows 專案 .venv 執行 `python -B -m pytest -q -p no:cacheprovider`，89 項通過。待實機驗證端點追蹤及長時間持續輸出。

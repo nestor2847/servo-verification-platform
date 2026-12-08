@@ -101,11 +101,12 @@ void Protocol::command(uint32_t now, ServoCtrl& servo, const ImuMpu6050& imu, At
     }
   }
   if (!arg && strcmp(verb, "STATUS") == 0) {
-    Serial.printf("OK STATUS P=%.2f Y=%.2f SERVO_P=%.6g OUT_P=%.6g SERVO_Y=%.6g IMU=%s WHO_AM_I=0x%02X ZERO=%s pitch0=%.2f roll0=%.2f gyroBias=%.2f,%.2f,%.2f BACKLASH=%.3f",
+    Serial.printf("OK STATUS P=%.2f Y=%.2f SERVO_P=%.6g OUT_P=%.6g SERVO_Y=%.6g IMU=%s WHO_AM_I=0x%02X ZERO=%s pitch0=%.2f roll0=%.2f gyroBias=%.2f,%.2f,%.2f BACKLASH=%.3f TRACK_COMP=%.3f",
                   servo.targetPitch(), servo.targetYaw(), servo.pitchCommand(), servo.pitchOutput(),
                   servo.yawCommand(), imu.ready() ? "OK" : "ERR", unsigned(imu.whoAmI()),
                   attitude.busy() ? "BUSY" : attitude.zeroed() ? "YES" : "NO",
-                  attitude.pitch0(), attitude.roll0(), attitude.biasX(), attitude.biasY(), attitude.biasZ(), servo.backlash());
+                  attitude.pitch0(), attitude.roll0(), attitude.biasX(), attitude.biasY(), attitude.biasZ(),
+                  servo.backlash(), servo.effectiveTrackBacklash());
 #if ENABLE_REMOTE
     remoteInput.status();
 #endif

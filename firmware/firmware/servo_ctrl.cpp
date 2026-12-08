@@ -30,8 +30,8 @@ static constexpr bool pitchRising(bool previous, float current, float target) {
   return target == current ? previous : target > current;
 }
 
-static constexpr float compensatedPitch(float target, bool rising, float backlash) {
-  return constrain(target + (rising ? backlash : 0.0f), PitchMin, PitchMax);
+static constexpr float pitchTrackCommand(float target, float backlash) {
+  return constrain(pitchServo(target + backlash), PitchTrackCmdMin, PitchTrackCmdMax);
 }
 
 static constexpr float rampValue(float from, float to, uint32_t elapsed) {
@@ -44,9 +44,22 @@ static_assert(rampValue(8, 0, PitchTrackRampMs / 2) == 4 &&
               rampValue(8, 0, PitchTrackRampMs) == 0, "TRACK ramp down");
 static_assert(pitchRising(false, 0, 1) && pitchRising(true, 1, 1), "TRACK upward and hold");
 static_assert(!pitchRising(true, 1, 0) && !pitchRising(false, 0, 0), "TRACK downward and hold");
-static_assert(compensatedPitch(10, true, 8) == 18 && compensatedPitch(10, false, 8) == 10,
-              "TRACK directional compensation");
-static_assert(compensatedPitch(29, true, 15) == PitchMax, "TRACK calibrated Pitch limit");
+constexpr bool trackPitchHasHeadroom() {
+  for (int target = 22; target < 30; ++target) {
+    const float cmd = pitchTrackCommand(target, PitchTrackBacklashDeg);
+    const float next = pitchTrackCommand(target + 1, PitchTrackBacklashDeg);
+    if (next < PitchTrackCmdMin || next >= cmd || trackDuty(next) >= trackDuty(cmd)) return false;
+  }
+  return true;
+}
+static_assert(PitchTrackCmdMin >= RawMin && PitchTrackCmdMax <= RawMax &&
+              PitchTrackCmdMin < PitchTrackCmdMax, "TRACK mechanical limits are within servo range");
+static_assert(trackPitchHasHeadroom(), "TRACK +22 through +30 has distinct safe PWM outputs");
+static_assert(pitchTrackCommand(PitchMax, PitchTrackBacklashMaxDeg) == PitchTrackCmdMin,
+              "Maximum TRACK compensation respects the mechanical limit");
+static_assert(pitchTrackCommand(PitchMin, 0) == PitchTrackCmdMax &&
+              pitchTrackCommand(PitchMin, PitchTrackBacklashDeg) < PitchTrackCmdMax,
+              "TRACK nose down keeps its original limit while compensation ramps down");
 
 static_assert(trackDuty(pitchServo(0.03f)) + 1 == trackDuty(pitchServo(0)), "TRACK Pitch duty step");
 static_assert(trackDuty(yawServo(0.03f)) + 1 == trackDuty(yawServo(0)), "TRACK Yaw duty step");
@@ -102,7 +115,11 @@ void ServoCtrl::flushPwm() {
   flushChannel(YawPin, yawPwm_);
   if (pitchPwm_.requested == pitchPwm_.written) {
     pitchOutput_ = requestedPitchOutput_;
-    if (trackActive_) appliedBacklash_ = requestedBacklash_;
+    if (trackActive_) {
+      appliedBacklash_ = requestedBacklash_;
+      // 顯示機構界限裁切後、實際套用到 PWM 的角度補償。
+      effectiveTrackBacklash_ = (pitchServo(pitchDeg_) - pitchOutput_) * PitchDegPerCmd;
+    }
   }
   if (pitchPwm_.calls + yawPwm_.calls != calls) {
     const uint32_t elapsed = micros() - start;
@@ -179,7 +196,7 @@ void ServoCtrl::discardTrackOutput() {
 void ServoCtrl::resetTrack() {
   discardTrackOutput();
   trackActive_ = trackPitchRising_ = false;
-  rampFrom_ = rampTo_ = appliedBacklash_ = 0;
+  rampFrom_ = rampTo_ = appliedBacklash_ = effectiveTrackBacklash_ = 0;
 }
 
 void ServoCtrl::update(uint32_t now) {
@@ -250,8 +267,7 @@ void ServoCtrl::holdTrack(uint32_t now) {
 void ServoCtrl::applyTrack(uint32_t now) {
   lastTrackCalcMs_ = now;
   requestedBacklash_ = rampValue(rampFrom_, rampTo_, now - rampStart_);
-  const float output = compensatedPitch(pitchDeg_, true, requestedBacklash_);
-  requestedPitchOutput_ = pitchTarget_ = constrain(pitchServo(output), float(RawMin), float(RawMax));
+  requestedPitchOutput_ = pitchTarget_ = pitchTrackCommand(pitchDeg_, requestedBacklash_);
   yawTarget_ = yawServo(yawDeg_);
   pitchPwm_.requested = trackDuty(requestedPitchOutput_);
   yawPwm_.requested = trackDuty(yawTarget_);
