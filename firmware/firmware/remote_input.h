@@ -19,8 +19,7 @@ class RemoteInput {
   bool rawEnabled_ = false;
   uint32_t lastRaw_ = 0;
   bool seen_ = false, test_ = false, pressed_ = false, sensorOK_ = false;
-  uint32_t received_ = 0, lost_ = 0, lastRx_ = 0, lastControl_ = 0, lastOutput_ = 0, seqOut_ = 0;
-  uint16_t lastSeq_ = 0;
+  uint32_t lastRx_ = 0, lastControl_ = 0, lastOutput_ = 0, seqOut_ = 0;
   int rssi_ = 0;
   float handPitch_ = 0, handRoll_ = 0, zeroPitch_ = 0, zeroRoll_ = 0, startPitch_ = 0, startYaw_ = 0;
 };

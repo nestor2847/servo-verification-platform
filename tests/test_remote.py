@@ -7,7 +7,7 @@ import uav_remote as remote
 from test_v8 import FakeDevice
 
 matplotlib.use("Agg")
-ROW = "$R,10,500,E,12.34,-2.50,1,1,1,-64,2"
+ROW = "$R,10,500,E,12.34,-2.50,1,1,1,-64,2,3"
 
 
 @pytest.mark.parametrize("line", [ROW, "$R", "$R,bad,values"])
@@ -18,11 +18,12 @@ def test_v8_ignores_remote_lines(line):
 def test_remote_row():
     data = remote.parse_remote(ROW, 0.25)
     assert (data.seq, data.hand_pitch, data.hand_roll, data.rssi, data.rx_loss) == (10, 12.34, -2.5, -64, 2)
-    assert data.active == data.link == 1
+    assert data.active == data.link == 1 and data.rx_overwrite == 3
+    assert remote.parse_remote(ROW.rsplit(",", 1)[0], 0.25).rx_overwrite is None
 
 
 @pytest.mark.parametrize("line", [
-    ROW.rsplit(",", 1)[0], ROW + ",extra", ROW.replace(",E,", ",X,"),
+    ROW.rsplit(",", 2)[0], ROW + ",extra", ROW.replace(",E,", ",X,"),
     ROW.replace("12.34", "nan"), ROW.replace(",1,1,1,", ",2,1,1,"),
     ROW.replace("-64", "-600"), ROW[:-1] + "-2",
 ])
@@ -32,8 +33,9 @@ def test_reject_invalid_remote_rows(line):
 
 
 class RemoteFake(FakeDevice):
-    def __init__(self):
+    def __init__(self, legacy=False):
         super().__init__(zero_message=False)
+        self.legacy = legacy
         self.source = None
 
     def write(self, text):
@@ -43,6 +45,11 @@ class RemoteFake(FakeDevice):
             now = self.clock
             self.pending.append((now + 0.01, "OK " + text))
             tag = "E" if self.source == "ESPNOW" else "W"
+            lost = 2 if tag == "E" else 0
+            overwrite = "" if self.legacy else ",3"
+            if tag == "E" and not self.legacy:
+                for offset in (0.06, 0.30):
+                    self.pending.append((now + offset, "WARN REMOTE SEQ RESET"))
             # 預錄序列包含斷線、復連時仍按住、放開及重按。
             states = [(0, 0, 0, 0), (4, 0, 0, 1), (4, 1, 1, 1), (9, 1, 1, 1),
                       (0, 0, 0, 0), (9, 1, 0, 1), (7, 0, 0, 1), (7, 1, 1, 1)]
@@ -50,11 +57,14 @@ class RemoteFake(FakeDevice):
                 offset = (i + 1) * 0.05
                 self.pending.append((now + offset,
                                      f"$R,{i},{round((now + offset) * 1000)},{tag},{pitch},0,"
-                                     f"{button},{active},{link},-60,2"))
+                                     f"{button},{active},{link},-60,{lost}{overwrite}"))
+            self.pending.sort()
         elif text == "STATUS" and self.source:
             super().write(text)
             when, reply = self.pending[-1]
-            self.pending[-1] = when, reply + " REMOTE=ON RX=98 RX_LOSS=2 TEST=1"
+            lost = 2 if self.source == "ESPNOW" else 0
+            overwrite = "" if self.legacy else " RX_OVERWRITE=3"
+            self.pending[-1] = when, reply + f" REMOTE=ON RX=98 RX_LOSS={lost}{overwrite} TEST=1"
         elif text == "REMOTE OFF":
             self.commands.append(text)
             self.source = None
@@ -64,14 +74,14 @@ class RemoteFake(FakeDevice):
             super().write(text)
 
 
-@pytest.mark.parametrize("wired", [False, True])
-def test_remote_fake_reports_disconnect_and_preserves_v8(tmp_path, monkeypatch, wired):
+@pytest.mark.parametrize(("wired", "legacy"), [(False, False), (True, False), (False, True)])
+def test_remote_fake_reports_disconnect_and_preserves_v8(tmp_path, monkeypatch, wired, legacy):
     def watch(session):
         for _ in session.until(session.now() + 0.5):
             pass
 
     monkeypatch.setattr(remote, "run_monitor", watch)
-    fake = RemoteFake()
+    fake = RemoteFake(legacy=legacy)
     args = type("Args", (), dict(port="FAKE", baud=v8.BAUD, wired=wired, out=tmp_path))
     remote.run(args, lambda *_: fake, label="模擬")
     assert fake.commands[:6] == ["STATUS", "ANGLE P 30", "HOME", "ZERO", "STATUS", "STREAM ON"]
@@ -87,5 +97,13 @@ def test_remote_fake_reports_disconnect_and_preserves_v8(tmp_path, monkeypatch, 
     assert "LINK LOST" in events and "LINK RECOVERED" in events
     report = (folder / "report.md").read_text(encoding="utf-8")
     assert "斷線次數：1" in report and "bad_lines 0" in report
-    if not wired:
-        assert "2.00%" in report
+    if legacy:
+        assert rows[-1]["rx_overwrite"] == ""
+        assert "RX_LOSS：無法拆分（舊版混合計數 2）" in report and "RX_OVERWRITE：未回報" in report
+    else:
+        assert rows[-1]["rx_overwrite"] == "3" and "RX_OVERWRITE：3" in report
+        if not wired:
+            assert "RX_LOSS：2" in report and "2.00%" in report
+            assert events.count("REMOTE SEQ RESET") == 2 and "序號基準重設次數：2" in report
+        else:
+            assert "RX_LOSS：無適用資料" in report and "REMOTE SEQ RESET" not in events

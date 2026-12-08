@@ -23,7 +23,8 @@ struct Snapshot {
 
 portMUX_TYPE mailboxLock = portMUX_INITIALIZER_UNLOCKED;
 Snapshot mailbox{};
-bool pending = false, receiveRadio = false, peerLocked = false, pendingInvalid = false;
+RemoteLogic::Reception reception{};
+bool receiveRadio = false, peerLocked = false, pendingInvalid = false;
 uint8_t peer[6]{};
 std::atomic<bool> wiredRunning{false}, wiredStop{false};
 
@@ -35,30 +36,39 @@ void radioReceive(const esp_now_recv_info_t* info, const uint8_t* bytes, int len
   memcpy(&packet, bytes, sizeof(packet));
   if (!validPacket(packet, length)) return;
   const Snapshot incoming{packet, clockMs(), info->rx_ctrl ? info->rx_ctrl->rssi : 0, false};
-  // Wi-Fi callback 只過濾來源及更新快照。無序列埠、伺服、I2C 或阻塞呼叫。
+  // Wi-Fi callback 在臨界區內過濾來源、計數及更新快照。不做序列埠輸出。
   portENTER_CRITICAL(&mailboxLock);
   if (receiveRadio && (!peerLocked || memcmp(peer, info->src_addr, sizeof(peer)) == 0)) {
     if (!peerLocked) {
       memcpy(peer, info->src_addr, sizeof(peer));
       peerLocked = true;
     }
+    reception.recordRadio(packet.seq, incoming.stamp);
     mailbox = incoming;
-    pending = true;
     pendingInvalid |= !(packet.flags & SensorOK);
   }
   portEXIT_CRITICAL(&mailboxLock);
 }
 
-bool take(Snapshot& out, bool& sawInvalid) {
+bool take(Snapshot& out, bool& sawInvalid, uint32_t& seqResets) {
   portENTER_CRITICAL(&mailboxLock);
-  const bool available = pending;
+  const bool available = reception.pending;
   if (available) {
     out = mailbox;
     sawInvalid = pendingInvalid;
-    pending = pendingInvalid = false;
+    seqResets = reception.pendingResets;
+    reception.consume();
+    pendingInvalid = false;
   }
   portEXIT_CRITICAL(&mailboxLock);
   return available;
+}
+
+RemoteLogic::Reception readReception() {
+  portENTER_CRITICAL(&mailboxLock);
+  const auto counters = reception;
+  portEXIT_CRITICAL(&mailboxLock);
+  return counters;
 }
 
 RemoteHand wiredHand;
@@ -77,8 +87,8 @@ void wiredTask(void*) {
                            int16_t(lroundf(reading.filtered.roll * 100))},
                           clockMs(), 0, failures >= 5, reading};
     portENTER_CRITICAL(&mailboxLock);
+    reception.record();
     mailbox = sample;
-    pending = true;
     pendingInvalid |= !valid;
     portEXIT_CRITICAL(&mailboxLock);
     // 通訊逾時後重新排程，不為補齊錯過的時槽而連續讀取。
@@ -120,7 +130,6 @@ bool startRadio() {
   memcpy(peer, Config::REMOTE_PEER_MAC, sizeof(peer));
   peerLocked = false;
   for (uint8_t byte : peer) peerLocked |= byte != 0;
-  pending = pendingInvalid = false;
   receiveRadio = true;
   portEXIT_CRITICAL(&mailboxLock);
   if (esp_now_register_recv_cb(radioReceive) == ESP_OK) return true;
@@ -137,7 +146,8 @@ bool RemoteInput::start(Source source) {
   // OFF 與上一個有線工作結束後才重用郵箱，避免舊快照混進新來源。
   if (wiredRunning.load()) return false;
   portENTER_CRITICAL(&mailboxLock);
-  pending = pendingInvalid = false;
+  reception = {};
+  pendingInvalid = false;
   portEXIT_CRITICAL(&mailboxLock);
   return source == Source::EspNow ? startRadio() : startWired();
 }
@@ -146,7 +156,8 @@ void RemoteInput::stop(ServoCtrl& servo) {
   if (active_) servo.holdTrack(millis());
   if (!failed_ && source_ == Source::EspNow) {
     portENTER_CRITICAL(&mailboxLock);
-    receiveRadio = pending = pendingInvalid = false;
+    receiveRadio = pendingInvalid = false;
+    reception.consume();
     portEXIT_CRITICAL(&mailboxLock);
     esp_now_unregister_recv_cb();
     esp_now_deinit();
@@ -184,7 +195,7 @@ bool RemoteInput::command(ServoCtrl& servo, const char* verb, const char* arg, c
     if (source_ != requested || failed_) {
       stop(servo);
       source_ = requested;
-      received_ = lost_ = seqOut_ = 0;
+      seqOut_ = 0;
       seen_ = pressed_ = sensorOK_ = test_ = false;
       handPitch_ = handRoll_ = 0;
       rssi_ = 0;
@@ -201,10 +212,12 @@ bool RemoteInput::command(ServoCtrl& servo, const char* verb, const char* arg, c
 }
 
 void RemoteInput::status() const {
-  Serial.printf(" REMOTE=%s SRC=%s LINK=%s RX=%lu RX_LOSS=%lu RSSI=%d TEST=%u",
+  const auto counters = readReception();
+  Serial.printf(" REMOTE=%s SRC=%s LINK=%s RX=%lu RX_LOSS=%lu RX_OVERWRITE=%lu RSSI=%d TEST=%u",
                 failed_ ? "ERR" : source_ == Source::Off ? "OFF" : "ON",
                 source_ == Source::Wired ? "WIRED" : "ESPNOW", link_ ? "OK" : "LOST",
-                (unsigned long)received_, (unsigned long)lost_, rssi_, unsigned(test_));
+                (unsigned long)counters.received, (unsigned long)counters.lost,
+                (unsigned long)counters.overwritten, rssi_, unsigned(test_));
 }
 
 void RemoteInput::update(ServoCtrl& servo, bool motionReady) {
@@ -213,7 +226,8 @@ void RemoteInput::update(ServoCtrl& servo, bool motionReady) {
   bool wasLink = link_;
   Snapshot sample;
   bool sawInvalid = false;
-  const bool received = take(sample, sawInvalid);
+  uint32_t seqResets = 0;
+  const bool received = take(sample, sawInvalid, seqResets);
   if (received) {
     // 即使更新過快覆蓋了無效快照，也要解除控制並要求重新按下。
     if (sawInvalid) {
@@ -227,11 +241,7 @@ void RemoteInput::update(ServoCtrl& servo, bool motionReady) {
       if (wasLink) Serial.println(source_ == Source::Wired ? "WARN REMOTE IMU" : "WARN REMOTE LINK");
       wasLink = false;
     }
-    const uint16_t delta = uint16_t(sample.packet.seq - lastSeq_);
-    if (seen_ && RemoteLogic::linkFresh(sample.stamp, lastRx_) && delta && delta < 0x8000) lost_ += delta - 1;
-    ++received_;
     seen_ = true;
-    lastSeq_ = sample.packet.seq;
     lastRx_ = sample.stamp;
     rssi_ = sample.rssi;
     handPitch_ = sample.packet.handPitch / 100.0f;
@@ -269,16 +279,19 @@ void RemoteInput::update(ServoCtrl& servo, bool motionReady) {
       }
     }
   }
+  // 從快照取出累計事件後才寫序列埠，即使快照被覆蓋也會記錄每一次重設。
+  for (uint32_t i = 0; i < seqResets; ++i) Serial.println("WARN REMOTE SEQ RESET");
   if (received && rawEnabled_ && now - lastRaw_ >= 1000) {
     lastRaw_ = now;
     printRemoteHandRaw(Serial, sample.handReading);
   }
   if (now - lastOutput_ >= 50) {
     lastOutput_ = now;
-    Serial.printf("$R,%lu,%lu,%c,%.2f,%.2f,%u,%u,%u,%d,%lu\n",
+    const auto counters = readReception();
+    Serial.printf("$R,%lu,%lu,%c,%.2f,%.2f,%u,%u,%u,%d,%lu,%lu\n",
                   (unsigned long)seqOut_++, (unsigned long)now, source_ == Source::Wired ? 'W' : 'E',
                   handPitch_, handRoll_, unsigned(pressed_), unsigned(active_), unsigned(link_),
-                  rssi_, (unsigned long)lost_);
+                  rssi_, (unsigned long)counters.lost, (unsigned long)counters.overwritten);
   }
 }
 #endif

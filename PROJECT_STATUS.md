@@ -198,3 +198,10 @@ S2 Mini IMU 模式依使用者確認的 90° 安裝預設交換 Pitch／Roll，�
 
 - `MODE TEST`／`MODE IMU` 存入 NVS，缺少設定時使用 `DefaultTestMode`。板載 LED 在 TEST 約每秒閃 1 次，IMU 約每秒閃 4 次。
 - Arduino-ESP32 3.3.12 使用 `arduino-cli compile --fqbn esp32:esp32:lolin_s2_mini:CDCOnBoot=default firmware/remote_s2mini` 編譯通過，Flash 907,755 bytes（69%）、全域 RAM 74,588 bytes（22%）。未燒錄，待用行動電源斷電重開，驗證模式恢復與 LED 閃爍。
+
+
+### 遙控接收統計
+
+- ESP-NOW callback 在既有臨界區內累計接收缺口與快照覆蓋。主迴圈輸出序號基準重設事件，`STATUS`、`$R`、`remote.csv` 與 `report.md` 分開記錄兩項統計。
+- Arduino-ESP32 3.3.12 使用 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware` 編譯通過，Flash 936,679 bytes、全域 RAM 47,868 bytes。S2 也以 `arduino-cli compile --fqbn esp32:esp32:lolin_s2_mini:CDCOnBoot=default firmware/remote_s2mini` 編譯通過，Flash 907,755 bytes、全域 RAM 74,588 bytes。編譯期測試涵蓋缺口、覆蓋、重複封包、16 位元繞回、遙控器重開及復連。
+- Windows 專案 .venv 使用 Matplotlib Agg 執行 `python -B -m pytest -q -p no:cacheprovider`，85 項通過。未燒錄，待實機比對雲台靜止與運動時兩項計數。

@@ -12,6 +12,7 @@ namespace Config {
 constexpr bool EnableRemote = ENABLE_REMOTE;
 #if ENABLE_REMOTE
 constexpr uint8_t REMOTE_CHANNEL = RemoteWire::Channel;
+constexpr uint16_t RemoteMaxSeqAdvance = 1000;  // 更大的序號差視為遙控器重開。
 constexpr uint8_t REMOTE_PEER_MAC[6] = {};  // 全零：鎖定第一個合法來源。
 constexpr int REMOTE_PITCH_SIGN = 1, REMOTE_ROLL_SIGN = 1;
 #endif

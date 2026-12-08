@@ -15,7 +15,7 @@ import uav_hw_v8 as v8
 from uav_flight_v8 import estimate_delay, error_stats
 
 REMOTE_FIELDS = ("pc_time", "seq", "time_ms", "src", "hand_pitch", "hand_roll",
-                 "button", "active", "link", "rssi", "rx_loss")
+                 "button", "active", "link", "rssi", "rx_loss", "rx_overwrite")
 
 
 @dataclass(frozen=True)
@@ -31,22 +31,25 @@ class RemoteSample:
     link: int
     rssi: int
     rx_loss: int
+    rx_overwrite: int | None = None
 
 
 def parse_remote(line, stamp):
     fields = line.strip().split(",")
-    if len(fields) != 11 or fields[0] != "$R":
+    if len(fields) not in (11, 12) or fields[0] != "$R":
         raise ValueError("invalid remote row")
     seq, device_time = map(int, fields[1:3])
     source = fields[3]
     pitch, roll = map(float, fields[4:6])
-    button, active, link, rssi, lost = map(int, fields[6:])
+    button, active, link, rssi, lost = map(int, fields[6:11])
+    overwritten = int(fields[11]) if len(fields) == 12 else None
     if (source not in ("E", "W") or not all(math.isfinite(v) for v in (pitch, roll))
             or not all(v in (0, 1) for v in (button, active, link))
             or not all(0 <= v <= v8.COUNTER_MASK for v in (seq, device_time, lost))
+            or (overwritten is not None and not 0 <= overwritten <= v8.COUNTER_MASK)
             or not -128 <= rssi <= 127):
         raise ValueError("invalid remote value")
-    return RemoteSample(stamp, seq, device_time, source, pitch, roll, button, active, link, rssi, lost)
+    return RemoteSample(stamp, seq, device_time, source, pitch, roll, button, active, link, rssi, lost, overwritten)
 
 
 class RemoteSession(v8.Session):
@@ -59,6 +62,7 @@ class RemoteSession(v8.Session):
         self.remote_csv.writerow(REMOTE_FIELDS)
         self.link = None
         self.disconnects = 0
+        self.seq_resets = 0
         self.remote_bad = 0
         self.status_snapshot = None
 
@@ -82,9 +86,13 @@ class RemoteSession(v8.Session):
                 fields = dict(part.split("=", 1) for part in value.split() if "=" in part)
                 if fields.get("REMOTE") == "ON":
                     try:
-                        self.status_snapshot = (int(fields["RX"]), int(fields["RX_LOSS"]), fields["TEST"] == "1")
+                        overwritten = int(fields["RX_OVERWRITE"]) if "RX_OVERWRITE" in fields else None
+                        self.status_snapshot = (int(fields["RX"]), int(fields["RX_LOSS"]), overwritten,
+                                                fields["TEST"] == "1")
                     except (KeyError, ValueError):
                         pass
+            elif value == "WARN REMOTE SEQ RESET":
+                self.seq_resets += 1
             elif value in ("WARN REMOTE LINK", "WARN REMOTE IMU"):
                 self.record_link(False, stamp)
         return value
@@ -99,14 +107,18 @@ class RemoteSession(v8.Session):
         self.events_file.flush()
 
     def remote_info(self):
-        state = self.status_snapshot
-        return state if state is not None else (0, 0, False)
+        if self.status_snapshot is not None:
+            return self.status_snapshot
+        if self.remote_samples:
+            last = self.remote_samples[-1]
+            return None, last.rx_loss, last.rx_overwrite, False
+        return None, None, None, False
 
     def banner(self):
         label = "ESP-NOW" if self.source == "ESPNOW" else "Wire1"
         state = "OK" if self.link else "LOST"
-        rx, lost, test = self.remote_info()
-        rate = f"{lost/(rx+lost):.2%}" if rx + lost and self.source == "ESPNOW" else "—"
+        rx, lost, overwritten, test = self.remote_info()
+        rate = f"{lost/(rx+lost):.2%}" if overwritten is not None and rx is not None and rx + lost and self.source == "ESPNOW" else "—"
         if not self.remote_samples:
             return f"{label}｜LINK {state}｜等待遙控資料"
         last = self.remote_samples[-1]
@@ -235,14 +247,24 @@ def write_report(session):
         device_times = np.array([((s.time_ms - span[0].time_ms) & v8.COUNTER_MASK) / 1000 for s in span])
         if np.all(np.diff(device_times) > 0):
             delay = estimate_delay(device_times, [s.cmdP for s in span], [s.pitch for s in span])
-    rx, lost, test = session.remote_info()
-    percent = f"{lost/(rx+lost):.2%}（RX={rx}，RX_LOSS={lost}）" if rx + lost and session.source == "ESPNOW" else "無適用資料"
+    rx, lost, overwritten, test = session.remote_info()
+    loss_count = "無適用資料"
+    percent = "無適用資料"
+    if session.source == "ESPNOW" and lost is not None:
+        loss_count = (str(lost) if overwritten is not None else
+                      f"無法拆分（舊版混合計數 {lost}）")
+        if overwritten is not None and rx is not None and rx + lost:
+            percent = f"{lost/(rx+lost):.2%}（RX={rx}）"
+    overwrite_count = str(overwritten) if overwritten is not None else "未回報"
     lines = [f"# 手持遙控 V1｜{session.label}", "", f"- 開始：{session.start.isoformat()}",
              f"- 來源：{session.source}，最後回報模式：{'TEST（手部角度模擬）' if test else 'IMU／未回報 TEST'}",
              f"- 控制時長（20 Hz 狀態估計）：{active_seconds:.2f} s",
              f"- Pitch RMSE：{f'{stats[0]:.3f}°' if stats else '無有效控制樣本'}",
              f"- Pitch 延遲（最長連續控制區間之互相關）：{str(delay) + ' ms' if delay is not None else '無法可靠估計'}",
+             f"- RX_LOSS：{loss_count}（接收端未收到的序號數，來自 ESP-NOW callback 的序號缺口）",
+             f"- RX_OVERWRITE：{overwrite_count}（已收到、但主迴圈取出前被新資料覆蓋的筆數）",
              f"- 無線漏包率：{percent}", f"- 斷線次數：{session.disconnects}",
+             f"- 序號基準重設次數：{session.seq_resets}",
              f"- 遙控格式錯誤：{session.remote_bad}", f"- 遙測品質：{session.quality.summary()}",
              "- Yaw 使用命令值，未納入追蹤誤差。"]
     (session.output / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
