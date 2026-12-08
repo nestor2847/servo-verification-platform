@@ -1,8 +1,7 @@
 #pragma once
+#include "remote_hand_config.h"
 
 namespace RemoteHandMath {
-// GY-521 在手持麵包板上旋轉 90°。無線與 Wire1 使用同一份安裝設定。
-constexpr bool REMOTE_SWAP_AXES = true;
 constexpr float DegreesPerRadian = 57.29577951308232f;
 constexpr float TauMs = 150.0f;
 constexpr float LimitDeg = 80.0f;

@@ -205,3 +205,10 @@ S2 Mini IMU 模式依使用者確認的 90° 安裝預設交換 Pitch／Roll，�
 - ESP-NOW callback 在既有臨界區內累計接收缺口與快照覆蓋。主迴圈輸出序號基準重設事件，`STATUS`、`$R`、`remote.csv` 與 `report.md` 分開記錄兩項統計。
 - Arduino-ESP32 3.3.12 使用 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware` 編譯通過，Flash 936,679 bytes、全域 RAM 47,868 bytes。S2 也以 `arduino-cli compile --fqbn esp32:esp32:lolin_s2_mini:CDCOnBoot=default firmware/remote_s2mini` 編譯通過，Flash 907,755 bytes、全域 RAM 74,588 bytes。編譯期測試涵蓋缺口、覆蓋、重複封包、16 位元繞回、遙控器重開及復連。
 - Windows 專案 .venv 使用 Matplotlib Agg 執行 `python -B -m pytest -q -p no:cacheprovider`，85 項通過。未燒錄，待實機比對雲台靜止與運動時兩項計數。
+
+
+### 手持感測器與按鈕診斷
+
+- 兩條遙控路徑分開回報按鈕與感測器狀態，共用 0.25 g 動態判定、300 ms 動態寬限及 200 ms 濾波角度越界寬限。報告從 20 Hz 的 active 下降沿分類控制中斷。S2 Mini 另提供去彈跳計數。主板可接收舊版無線封包，完整資料需要兩板都更新。
+- Arduino-ESP32 3.3.12 執行 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware` 與 `arduino-cli compile --fqbn esp32:esp32:lolin_s2_mini:CDCOnBoot=default firmware/remote_s2mini` 均通過。主板 Flash 937,347 bytes、全域 RAM 47,956 bytes。S2 Mini Flash 908,319 bytes、全域 RAM 74,652 bytes。 編譯期測試驗證動態與越界門檻、按鈕診斷及感測器無效後的重按條件。
+- Windows 專案 .venv 使用 Matplotlib Agg 執行 `python -B -m pytest -q -p no:cacheprovider`，89 項通過。未燒錄，待驗證實機快速揮動、越界後重新按下，以及按鈕與感測器各自的中斷計數。

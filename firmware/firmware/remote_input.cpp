@@ -31,9 +31,10 @@ std::atomic<bool> wiredRunning{false}, wiredStop{false};
 uint32_t clockMs() { return uint32_t(esp_timer_get_time() / 1000); }
 
 void radioReceive(const esp_now_recv_info_t* info, const uint8_t* bytes, int length) {
-  if (!info || !info->src_addr || !bytes || length != sizeof(Packet)) return;
-  Packet packet;
-  memcpy(&packet, bytes, sizeof(packet));
+  if (!info || !info->src_addr || !bytes ||
+      (length != sizeof(Packet) && length != LegacyPacketSize)) return;
+  Packet packet{};
+  memcpy(&packet, bytes, length);
   if (!validPacket(packet, length)) return;
   const Snapshot incoming{packet, clockMs(), info->rx_ctrl ? info->rx_ctrl->rssi : 0, false};
   // Wi-Fi callback 在臨界區內過濾來源、計數及更新快照。不做序列埠輸出。
@@ -77,14 +78,16 @@ void wiredTask(void*) {
   uint8_t failures = 0;
   TickType_t tick = xTaskGetTickCount();
   while (!wiredStop.load()) {
-    const bool ok = wiredHand.sample(clockMs());
+    const uint32_t now = clockMs();
+    wiredHand.sampleButton(now);
+    const bool ok = wiredHand.sample(now);
     failures = ok ? 0 : min(uint8_t(5), uint8_t(failures + 1));
     const auto& reading = wiredHand.reading();
     const bool valid = ok && reading.valid;
-    const uint8_t flags = (valid ? SensorOK : 0) | (valid && wiredHand.button() ? Button : 0);
+    const uint8_t flags = (valid ? SensorOK : 0) | (wiredHand.button().pressed ? Button : 0);
     const Snapshot sample{{Magic, Version, flags, seq++,
-                           int16_t(lroundf(reading.filtered.pitch * 100)),
-                           int16_t(lroundf(reading.filtered.roll * 100))},
+                           int16_t(lroundf(reading.output.pitch * 100)),
+                           int16_t(lroundf(reading.output.roll * 100)), wiredHand.counters()},
                           clockMs(), 0, failures >= 5, reading};
     portENTER_CRITICAL(&mailboxLock);
     reception.record();
@@ -103,7 +106,9 @@ void wiredTask(void*) {
 bool startWired() {
   if (wiredRunning.load() || !Wire1.begin(25, 26, 100000)) return false;
   Wire1.setTimeOut(50);
-  if (!wiredHand.begin(Wire1, 27)) {
+  wiredHand = {};
+  wiredHand.beginButton(27);
+  if (!wiredHand.begin(Wire1)) {
     Wire1.end();
     return false;
   }
@@ -197,6 +202,8 @@ bool RemoteInput::command(ServoCtrl& servo, const char* verb, const char* arg, c
       source_ = requested;
       seqOut_ = 0;
       seen_ = pressed_ = sensorOK_ = test_ = false;
+      sensorStatsAvailable_ = false;
+      sensorCounters_ = {};
       handPitch_ = handRoll_ = 0;
       rssi_ = 0;
       lastControl_ = lastOutput_ = clockMs();
@@ -218,6 +225,11 @@ void RemoteInput::status() const {
                 source_ == Source::Wired ? "WIRED" : "ESPNOW", link_ ? "OK" : "LOST",
                 (unsigned long)counters.received, (unsigned long)counters.lost,
                 (unsigned long)counters.overwritten, rssi_, unsigned(test_));
+  if (sensorStatsAvailable_) {
+    Serial.printf(" DYN_HOLD=%lu INVALID_RANGE=%lu INVALID_I2C=%lu",
+                  (unsigned long)sensorCounters_.dynamicHold, (unsigned long)sensorCounters_.invalidRange,
+                  (unsigned long)sensorCounters_.invalidI2c);
+  }
 }
 
 void RemoteInput::update(ServoCtrl& servo, bool motionReady) {
@@ -249,6 +261,8 @@ void RemoteInput::update(ServoCtrl& servo, bool motionReady) {
     test_ = sample.packet.flags & Test;
     pressed_ = sample.packet.flags & Button;
     sensorOK_ = sample.packet.flags & SensorOK;
+    sensorStatsAvailable_ = sample.packet.version == Version;
+    sensorCounters_ = sample.packet.sensorCounters;
     link_ = !sample.wiredFault;
   }
   link_ = link_ && seen_ && RemoteLogic::linkFresh(clockMs(), lastRx_);
@@ -288,10 +302,12 @@ void RemoteInput::update(ServoCtrl& servo, bool motionReady) {
   if (now - lastOutput_ >= 50) {
     lastOutput_ = now;
     const auto counters = readReception();
-    Serial.printf("$R,%lu,%lu,%c,%.2f,%.2f,%u,%u,%u,%d,%lu,%lu\n",
+    // 保留舊 button 的有效性遮罩，另輸出獨立的按鈕與感測器狀態。
+    Serial.printf("$R,%lu,%lu,%c,%.2f,%.2f,%u,%u,%u,%d,%lu,%lu,%d,%u\n",
                   (unsigned long)seqOut_++, (unsigned long)now, source_ == Source::Wired ? 'W' : 'E',
-                  handPitch_, handRoll_, unsigned(pressed_), unsigned(active_), unsigned(link_),
-                  rssi_, (unsigned long)counters.lost, (unsigned long)counters.overwritten);
+                  handPitch_, handRoll_, unsigned(pressed_ && sensorOK_), unsigned(active_), unsigned(link_),
+                  rssi_, (unsigned long)counters.lost, (unsigned long)counters.overwritten,
+                  sensorStatsAvailable_ || sensorOK_ ? int(pressed_) : -1, unsigned(sensorOK_));
   }
 }
 #endif

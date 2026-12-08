@@ -79,13 +79,17 @@ GY-521 使用 3.3 V／GND，AD0 使用預設 0x68。S2 Mini 板載 LED 為 GPIO1
 
 接行動電源時可用板載 LED 辨識模式。TEST 慢閃，約每秒 1 次；IMU 快閃，約每秒 4 次。LED 顯示的是模式，連線和感測器狀態請看串列輸出。
 
-S2 Mini 與主板 Wire1 共用 `firmware/remote_hand_math.h`。手持感測器僅使用加速度計，公式為 `pitch = degrees(atan2(-ax, sqrt(ay² + az²)))`、`roll = degrees(atan2(ay, az))`。`REMOTE_SWAP_AXES` 預設為 `true`，對應 GY-521 在麵包板上旋轉 90°，讓手的 Pitch 取感測器 Roll，手的 Roll 取感測器 Pitch。主板方向係數維持 +1。角度依實際取樣間隔做 τ = 0.15 s 的一階低通，輸出正規化至 `[-180°, 180°)`。
+S2 Mini 與主板 Wire1 共用 `firmware/remote_hand_math.h`，手持參數在 `firmware/remote_hand_config.h`。手持感測器僅使用加速度計，公式為 `pitch = degrees(atan2(-ax, sqrt(ay² + az²)))`、`roll = degrees(atan2(ay, az))`。`REMOTE_SWAP_AXES` 預設為 `true`，對應 GY-521 在麵包板上旋轉 90°，讓手的 Pitch 取感測器 Roll，手的 Roll 取感測器 Pitch。主板方向係數維持 +1。角度依實際取樣間隔做 τ = 0.15 s 的一階低通，輸出正規化至 `[-180°, 180°)`。
 
-交換後任一軸的原始或濾波角度絕對值超過 80°，主板會將樣本視為無效並保持雲台位置。回到有效範圍後須先讓主板讀到按鈕放開，再按下才恢復控制。
+加速度向量大小偏離 1 g 超過 `REMOTE_DYNAMIC_G_TOL`（預設 0.25 g）時，跳過該筆濾波，保留上一筆有效姿態。連續動態超過 `REMOTE_DYNAMIC_HOLD_MS`（300 ms）才判定無效。交換後任一軸的濾波角度絕對值超過 80° 持續 `REMOTE_OUT_OF_RANGE_MS`（200 ms）才判定無效，寬限期間維持前一次範圍內的角度。初始沒有有效姿態或 I²C 讀取失敗時，感測器狀態立即為無效。回到有效範圍後須先讓主板讀到按鈕放開，再按下才恢復控制。
 
-可在 S2 Mini 的 USB 序列埠切至 `MODE IMU`，或在主板啟用 `REMOTE ON WIRED`，再送 `RAW ON` 開啟每秒一次的診斷、`RAW OFF` 停止。開機預設關閉。診斷從同一筆取樣輸出 `MS`（板上毫秒時間）、`AX/AY/AZ`（加速度計的有號原始計數）、`RAW_P/RAW_R`（交換後未濾波角度）、`P/R`（濾波角度，單位為度）與 `SENSOR_OK`（1 為有效）。無樣本時顯示 `RAW SENSOR=UNAVAILABLE`。
+`$R` 與 `remote.csv` 新增 `button_raw`（去彈跳後的實體按鈕，TEST 時為模擬按鈕）及 `sensor_ok`，原 `button` 保留感測器有效性遮罩。主板仍需按住、感測器有效、連線且就緒，並通過放開再按下的條件才會控制。報告依 20 Hz 的 `active` 下降沿將中斷分為斷線、感測器無效或放開按鈕。證據不足時列為無法判定。
 
-驗收時先比對無線與有線兩種來源。手持板面朝上平放時，P／R 應接近 0°；前傾時 P 為負，左歪時 R 為負；靜置 30 秒的每軸漂移應小於 1°。最後在固定的桌上型雲台驗證：按住按鈕並越過 80° 時雲台應停住，回到範圍內並持續按住時應保持停止，放開後重新按下才恢復控制。
+S2 Mini 狀態行及主板 `STATUS` 提供 `DYN_HOLD`（動態樣本數）、`INVALID_RANGE`（超過越界寬限的樣本數）及 `INVALID_I2C`（讀取或初始化失敗次數）。S2 Mini 另顯示 `BTN_EDGES`（通過去彈跳的變化）和 `BTN_GLITCH`（被觀測到但未通過去彈跳的候選變化）。S2 Mini 計數從開機累計，Wire1 計數從本次啟用累計。請先更新主板再更新 S2 Mini。新版主板仍可接收舊版遙控器封包，但舊版缺少獨立的無效期間按鈕狀態及感測器計數。
+
+可在 S2 Mini 的 USB 序列埠切至 `MODE IMU`，或在主板啟用 `REMOTE ON WIRED`，再送 `RAW ON` 開啟每秒一次的診斷、`RAW OFF` 停止。開機預設關閉。診斷從同一筆取樣輸出 `MS`（板上毫秒時間）、`AX/AY/AZ`（加速度計的有號原始計數）、`RAW_P/RAW_R`（交換後未濾波角度）、`P/R`（濾波角度，單位為度）與 `SENSOR_OK`（1 為有效）、`DYNAMIC`（1 為動態樣本）。無樣本時顯示 `RAW SENSOR=UNAVAILABLE`。
+
+驗收時先比對無線與有線兩種來源。手持板面朝上平放時，P／R 應接近 0°；前傾時 P 為負，左歪時 R 為負；靜置 30 秒的每軸漂移應小於 1°。最後在固定的桌上型雲台驗證：短暫揮動時應保持上次有效角度，持續越界超過門檻時應停住，回到範圍內並持續按住時應保持停止，放開後重新按下才恢復控制。
 
 ESP-NOW 兩端預設頻道 1，主板會鎖定第一個合法 MAC，或以 REMOTE_PEER_MAC 指定。配對只比對來源地址，廣播封包未加密。接收統計分為 `RX_LOSS`（ESP-NOW callback 沒收到的序號數）和 `RX_OVERWRITE`（無線或有線已接收、但主迴圈讀取前被覆蓋的快照數）。`STATUS` 的 `RX` 是已接收的總數，包含被覆蓋的快照。`$R` 在原有 `RX_LOSS` 後面追加 `RX_OVERWRITE`，Python 會把兩項寫入 CSV 與報告。舊版韌體的混合計數會在報告標明。
 

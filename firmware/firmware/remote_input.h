@@ -18,6 +18,8 @@ class RemoteInput {
   bool failed_ = false, link_ = false, armed_ = false, active_ = false;
   bool rawEnabled_ = false;
   uint32_t lastRaw_ = 0;
+  RemoteWire::SensorCounters sensorCounters_{};
+  bool sensorStatsAvailable_ = false;
   bool seen_ = false, test_ = false, pressed_ = false, sensorOK_ = false;
   uint32_t lastRx_ = 0, lastControl_ = 0, lastOutput_ = 0, seqOut_ = 0;
   int rssi_ = 0;

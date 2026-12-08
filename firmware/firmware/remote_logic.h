@@ -82,6 +82,9 @@ constexpr bool receptionResetsSequence() {
 }
 static_assert(receptionResetsSequence(), "Sequence wrap, transmitter restart and link recovery");
 
+// 按鈕持續按下時，感測器失效仍應停住，恢復有效也不能自動再控制。
+static_assert(!nextButton(nextButton({true, true}, false, true), true, true).active,
+              "Held button cannot bypass sensor validity or rearm");
 static_assert(!nextButton({}, true, true).active, "Must release before enabling");
 static_assert(nextButton(nextButton({}, true, false), true, true).active, "Release then press");
 static_assert(!nextButton(nextButton({true, true}, false, false), true, true).active, "Loss requires a new edge");

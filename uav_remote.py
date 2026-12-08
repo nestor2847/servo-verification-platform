@@ -15,7 +15,7 @@ import uav_hw_v8 as v8
 from uav_flight_v8 import estimate_delay, error_stats
 
 REMOTE_FIELDS = ("pc_time", "seq", "time_ms", "src", "hand_pitch", "hand_roll",
-                 "button", "active", "link", "rssi", "rx_loss", "rx_overwrite")
+                 "button", "active", "link", "rssi", "rx_loss", "rx_overwrite", "button_raw", "sensor_ok")
 
 
 @dataclass(frozen=True)
@@ -32,24 +32,29 @@ class RemoteSample:
     rssi: int
     rx_loss: int
     rx_overwrite: int | None = None
+    button_raw: int | None = None
+    sensor_ok: int | None = None
 
 
 def parse_remote(line, stamp):
     fields = line.strip().split(",")
-    if len(fields) not in (11, 12) or fields[0] != "$R":
+    if len(fields) not in (11, 12, 14) or fields[0] != "$R":
         raise ValueError("invalid remote row")
     seq, device_time = map(int, fields[1:3])
     source = fields[3]
     pitch, roll = map(float, fields[4:6])
     button, active, link, rssi, lost = map(int, fields[6:11])
-    overwritten = int(fields[11]) if len(fields) == 12 else None
+    overwritten = int(fields[11]) if len(fields) >= 12 else None
+    button_raw, sensor_ok = map(int, fields[12:]) if len(fields) == 14 else (-1, None)
     if (source not in ("E", "W") or not all(math.isfinite(v) for v in (pitch, roll))
             or not all(v in (0, 1) for v in (button, active, link))
             or not all(0 <= v <= v8.COUNTER_MASK for v in (seq, device_time, lost))
             or (overwritten is not None and not 0 <= overwritten <= v8.COUNTER_MASK)
+            or button_raw not in (-1, 0, 1) or sensor_ok not in (None, 0, 1)
             or not -128 <= rssi <= 127):
         raise ValueError("invalid remote value")
-    return RemoteSample(stamp, seq, device_time, source, pitch, roll, button, active, link, rssi, lost, overwritten)
+    return RemoteSample(stamp, seq, device_time, source, pitch, roll, button, active, link, rssi, lost,
+                        overwritten, None if button_raw == -1 else button_raw, sensor_ok)
 
 
 class RemoteSession(v8.Session):
@@ -65,6 +70,7 @@ class RemoteSession(v8.Session):
         self.seq_resets = 0
         self.remote_bad = 0
         self.status_snapshot = None
+        self.sensor_counters = {}
 
     def record(self, item):
         timestamp, line = item
@@ -89,6 +95,9 @@ class RemoteSession(v8.Session):
                         overwritten = int(fields["RX_OVERWRITE"]) if "RX_OVERWRITE" in fields else None
                         self.status_snapshot = (int(fields["RX"]), int(fields["RX_LOSS"]), overwritten,
                                                 fields["TEST"] == "1")
+                        self.sensor_counters = {key: int(fields[key])
+                                                for key in ("DYN_HOLD", "INVALID_RANGE", "INVALID_I2C")
+                                                if key in fields}
                     except (KeyError, ValueError):
                         pass
             elif value == "WARN REMOTE SEQ RESET":
@@ -123,7 +132,8 @@ class RemoteSession(v8.Session):
             return f"{label}｜LINK {state}｜等待遙控資料"
         last = self.remote_samples[-1]
         rssi = f"{last.rssi} dBm" if self.source == "ESPNOW" and self.link else "—"
-        button = "控制中" if last.active and self.link else "按住／等待" if last.button else "放開"
+        pressed = last.button if last.button_raw is None else last.button_raw
+        button = "控制中" if last.active and self.link else "按住／等待" if pressed else "放開"
         return (f"{label}｜LINK {state}｜RSSI {rssi}｜漏包 {rate}｜手 P {last.hand_pitch:+.1f}° "
                 f"R {last.hand_roll:+.1f}°｜{button}｜{'TEST（手部模擬）' if test else 'IMU'}")
 
@@ -221,6 +231,23 @@ def run_monitor(session):
             pass
 
 
+def control_interruptions(frames):
+    counts = dict.fromkeys(("放開按鈕", "感測器無效", "斷線", "無法判定"), 0)
+    for previous, current in zip(frames, frames[1:]):
+        if previous.active and not current.active:
+            # 同一筆同時出現多種狀態時，以連線、感測器、按鈕依序分類。
+            if not current.link:
+                reason = "斷線"
+            elif current.sensor_ok == 0:
+                reason = "感測器無效"
+            elif current.sensor_ok == 1 and current.button_raw == 0:
+                reason = "放開按鈕"
+            else:
+                reason = "無法判定"
+            counts[reason] += 1
+    return counts
+
+
 def write_report(session):
     from matplotlib import pyplot as plt
 
@@ -256,6 +283,9 @@ def write_report(session):
         if overwritten is not None and rx is not None and rx + lost:
             percent = f"{lost/(rx+lost):.2%}（RX={rx}）"
     overwrite_count = str(overwritten) if overwritten is not None else "未回報"
+    interruptions = control_interruptions(frames)
+    interruption_counts = "、".join(f"{reason} {count}" for reason, count in interruptions.items())
+    sensor_counts = "、".join(f"{key}={value}" for key, value in session.sensor_counters.items()) or "未回報"
     lines = [f"# 手持遙控 V1｜{session.label}", "", f"- 開始：{session.start.isoformat()}",
              f"- 來源：{session.source}，最後回報模式：{'TEST（手部角度模擬）' if test else 'IMU／未回報 TEST'}",
              f"- 控制時長（20 Hz 狀態估計）：{active_seconds:.2f} s",
@@ -265,6 +295,9 @@ def write_report(session):
              f"- RX_OVERWRITE：{overwrite_count}（已收到、但主迴圈取出前被新資料覆蓋的筆數）",
              f"- 無線漏包率：{percent}", f"- 斷線次數：{session.disconnects}",
              f"- 序號基準重設次數：{session.seq_resets}",
+             f"- 控制中斷次數：{sum(interruptions.values())}（{interruption_counts}）",
+             "- 中斷分類採 20 Hz 的 active 由 1 轉 0。多種狀態同時出現時，優先順序為斷線、感測器無效、放開按鈕。",
+             f"- 感測器累計診斷（裝置 STATUS）：{sensor_counts}",
              f"- 遙控格式錯誤：{session.remote_bad}", f"- 遙測品質：{session.quality.summary()}",
              "- Yaw 使用命令值，未納入追蹤誤差。"]
     (session.output / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
