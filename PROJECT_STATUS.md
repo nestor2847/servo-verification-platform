@@ -226,3 +226,9 @@ S2 Mini IMU 模式依使用者確認的 90° 安裝預設交換 Pitch／Roll，�
 - Flight 實測補償 8° 時，抬頭多衝約 6°，RMSE 2.563°；補償 2° 時多衝消失、RMSE 0.902°，因此預設改為 2°。
 - Autotest 的 −20°／−10° 分別量到 −18.76°／−9.02°，正角度誤差 ≤0.33°，三次重複標準差 ≤0.06°。ANGLE 與 TRACK 共用正向 0.52°／cmd、負向 0.485°／cmd，保留原本的角度目標範圍。
 - Arduino-ESP32 3.3.12 使用 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware` 編譯通過，Flash 937,487 bytes、全域 RAM 47,972 bytes。編譯期測試涵蓋正負角度換算、跨零補償與伺服界限。Windows 專案 .venv 以 Matplotlib Agg 執行 `python -B -m pytest -q -p no:cacheprovider`，89 項通過。本次未燒錄，待以新係數重測低頭角度及低頭端點。
+
+
+### 2026-12-09 低頭係數複測
+
+- 低頭係數 0.485°／cmd 的 autotest 為 FAIL。−10° 量到 −11.1°，−20° 有一筆未在 3 秒內穩定。0° 與 +10° 較前一天整體偏移約 −0.4～−0.5°，組裝與歸零的日間變動與欲修正的約 1° 偏差同量級。低頭係數恢復為 0.52°／cmd，保留分段架構與預設補償 2°。
+- Arduino-ESP32 3.3.12 執行 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware` 通過，Flash 937,431 bytes、全域 RAM 47,972 bytes。Windows 專案 .venv 以 Matplotlib Agg 執行 `python -B -m pytest -q -p no:cacheprovider`，89 項通過。本次未燒錄。

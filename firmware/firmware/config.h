@@ -19,9 +19,11 @@ constexpr int REMOTE_PITCH_SIGN = 1, REMOTE_ROLL_SIGN = 1;
 constexpr int YawPin = 18, PitchPin = 19, SdaPin = 21, SclPin = 22;
 constexpr int PitchCenter = 90, YawCenter = 115;
 constexpr int YAW_SIGN = -1, GYRO_PITCH_SIGN = -1, GYRO_ROLL_SIGN = 1;
-// 2026-12-08 autotest：-20°／-10° 分別量到 -18.76°／-9.02°。
-// 正角度誤差 ≤0.33°，三次重複的標準差 ≤0.06°，因此只修正低頭端比例。
-constexpr float PitchDegPerCmdUp = 0.52f, PitchDegPerCmdDown = 0.485f;
+// 2026-12-09 autotest：低頭係數 0.485 時 FAIL，-10° 量到 -11.1°（過度修正約 1°），
+// -20° 有一筆未在 3 秒內穩定。0°／+10° 較前一天偏移約 -0.4～-0.5°，
+// 組裝與歸零的日間變動約 0.5°，與待修正的 1° 偏差同量級。
+// 單次量測不足以支持改係數，低頭恢復 0.52，保留正負角度的獨立設定。
+constexpr float PitchDegPerCmdUp = 0.52f, PitchDegPerCmdDown = 0.52f;
 constexpr float YawDegPerCmd = 0.48f;
 // 2026-12-08 flight：補償 8° 時抬頭多衝約 6°、RMSE 2.563°；
 // 補償 2° 時抬頭多衝消失，RMSE 降至 0.902°。
@@ -31,7 +33,7 @@ constexpr float PitchMin = -40, PitchMax = 30, YawMin = -40, YawMax = 40;
 constexpr int RawMin = 0, RawMax = 180;
 // autotest 預定位 ANGLE P 30 的單向趨近已實測使用 cmd 12。
 constexpr float PitchTrackCmdMin = 12.0f;
-// 低頭端仍對應 -40°，依實測修正後的低頭係數換算。
+// 以低頭係數換算 -40° 對應的伺服命令上限。
 constexpr float PitchTrackCmdMax = PitchCenter - PitchMin / PitchDegPerCmdDown;
 constexpr int Overshoot = 20;
 constexpr uint32_t OvershootMs = 500, SettleMs = 2000, TrackTimeoutMs = 500;

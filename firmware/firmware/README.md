@@ -39,10 +39,10 @@ UART 使用 **921600 baud**，指令以 CR 或 LF 結尾。開機先回 HOME，�
 - Yaw 角度模式可依公式超過伺服命令 180；RAW 模式仍限制在 0～180。兩種模式的 PWM 脈寬都受 500～2400 µs 限制。
 - MPU6500 相容晶片另設定 0x1D。MPU6050 的加速度 DLPF 隨 0x1A 設定，避免對其寫入不適用的 0x1D。斷線恢復後回 HOME 並重新校正。
 
-`TRACK` 適用於連續追蹤。它保留伺服命令與脈寬（µs）的小數，最後才換算為最近的 16-bit duty。以 50 Hz 及現有校正比例估算，1 個 duty 約為 0.305 µs、即約 0.027～0.029°，Pitch 整數命令每階約 0.485～0.52°。這是 PWM 指令解析度，實際行程仍受伺服死區與機構間隙影響。`ANGLE` 與 `RAW` 沿用原本的整數命令、脈寬換算與 Pitch 單向趨近。有效指令超過 500 ms 未更新時，保持當前輸出並只送一次 `WARN TRACK TIMEOUT`。接受 `HOME`、`ANGLE` 或 `RAW` 後退出追蹤。正常結束由 Python 送 HOME。IMU 故障仍沿用既有回 HOME 與復原流程。
+`TRACK` 適用於連續追蹤。它保留伺服命令與脈寬（µs）的小數，最後才換算為最近的 16-bit duty。以 50 Hz 及現有校正比例估算，1 個 duty 約為 0.305 µs、即約 0.029°，Pitch 整數命令每階約 0.52°。這是 PWM 指令解析度，實際行程仍受伺服死區與機構間隙影響。`ANGLE` 與 `RAW` 沿用原本的整數命令、脈寬換算與 Pitch 單向趨近。有效指令超過 500 ms 未更新時，保持當前輸出並只送一次 `WARN TRACK TIMEOUT`。接受 `HOME`、`ANGLE` 或 `RAW` 後退出追蹤。正常結束由 Python 送 HOME。IMU 故障仍沿用既有回 HOME 與復原流程。
 
 
-TRACK 的 Pitch 原始目標增加時套用間隙補償（預設 2°），減少時歸零，持平時保留方向。使用者 Pitch 目標限制為 −40～+30°。補償後換算成伺服 cmd，再套用獨立的 `PitchTrackCmdMin`／`PitchTrackCmdMax` 與既有脈寬限制。抬頭端 cmd 12 沿用 autotest 預定位的單向趨近界限，低頭端以 0.485°／cmd 換算，維持 −40° 對應的 cmd 約 172.47。資料行 cmdP 維持原始目標。BACKLASH 設定只保存在 RAM，下次 TRACK 取用，設定本身不會移動伺服。ANGLE 與 TRACK 共用 Pitch 抬頭 0.52°／cmd、低頭 0.485°／cmd 的換算。ANGLE 仍四捨五入為整數 cmd，RAW 仍直接指定 cmd，兩者保留原本的 Pitch 單向趨近。
+TRACK 的 Pitch 原始目標增加時套用間隙補償（預設 2°），減少時歸零，持平時保留方向。使用者 Pitch 目標限制為 −40～+30°。補償後換算成伺服 cmd，再套用獨立的 `PitchTrackCmdMin`／`PitchTrackCmdMax` 與既有脈寬限制。抬頭端 cmd 12 沿用 autotest 預定位的單向趨近界限，低頭端以 0.52°／cmd 換算，對應 −40° 的 cmd 約 166.92。資料行 cmdP 維持原始目標。BACKLASH 設定只保存在 RAM，下次 TRACK 取用，設定本身不會移動伺服。ANGLE 與 TRACK 共用 Pitch 分段換算，抬頭和低頭目前均為 0.52°／cmd。ANGLE 仍四捨五入為整數 cmd，RAW 仍直接指定 cmd，兩者保留原本的 Pitch 單向趨近。
 
 
 ### TRACK 漸變與取樣診斷
