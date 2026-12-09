@@ -15,7 +15,7 @@
 | 項目 | 規劃與狀態 |
 | --- | --- |
 | 控制器 | ESP32-WROOM-32 |
-| 雲台與致動器 | 桌上型雙軸雲台，以 PWM 控制 SG90（Yaw）與 MG90S（Pitch） |
+| 雲台與致動器 | 桌上型雙軸雲台，Yaw 已由 SG90 換成金屬齒輪 MG90S，Pitch 保留 MG90S 並換新舵臂 |
 | 姿態感測 | MPU6050 相容六軸模組（WHO_AM_I = 0x70），I2C 連線與零點校正已實測 |
 | 通訊 | ESP32 與 Python V8 以 UART 921600 baud 傳輸 100 Hz 遙測並收發指令 |
 
@@ -218,3 +218,17 @@ S2 Mini IMU 模式依使用者確認的 90° 安裝預設交換 Pitch／Roll，�
 
 - 使用者目標維持 −40°～+30°。補償後伺服輸出在 cmd 12～約 166.92 之間限制，前者源自 ANGLE 預定位已使用的單向趨近，後者對應原本 −40° 的低頭行程。`STATUS` 的 `TRACK_COMP` 與 `OUT_P` 顯示實際補償及已寫入 cmd。
 - Arduino-ESP32 3.3.12 使用 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware` 編譯通過，Flash 937,435 bytes、全域 RAM 47,972 bytes。編譯期測試確認預設補償下 +22°～+30° 的 cmd 與 duty 逐步變化、cmd 12 下限和低頭端界限。Windows 專案 .venv 執行 `python -B -m pytest -q -p no:cacheprovider`，89 項通過。待實機驗證端點追蹤及長時間持續輸出。
+
+
+## MG90S 硬體與 Pitch 校正（2026-12-08 實測）
+
+- Yaw 已從 SG90 換成金屬齒輪 MG90S。Pitch 更換舵臂後，HOME 機構姿態上仰約 30°，`pitch0` 約 +20°。依使用者實測，`ZERO` 校正後可正常量測相對角度。後續改善 HOME 的機構水平位置。此配置的 `roll0` 由 5.9° 降至約 0.1°。
+- Flight 實測補償 8° 時，抬頭多衝約 6°，RMSE 2.563°；補償 2° 時多衝消失、RMSE 0.902°，因此預設改為 2°。
+- Autotest 的 −20°／−10° 分別量到 −18.76°／−9.02°，正角度誤差 ≤0.33°，三次重複標準差 ≤0.06°。ANGLE 與 TRACK 共用正向 0.52°／cmd、負向 0.485°／cmd，保留原本的角度目標範圍。
+- Arduino-ESP32 3.3.12 使用 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware` 編譯通過，Flash 937,487 bytes、全域 RAM 47,972 bytes。編譯期測試涵蓋正負角度換算、跨零補償與伺服界限。Windows 專案 .venv 以 Matplotlib Agg 執行 `python -B -m pytest -q -p no:cacheprovider`，89 項通過。本次未燒錄，待以新係數重測低頭角度及低頭端點。
+
+
+### 2026-12-09 低頭係數複測
+
+- 低頭係數 0.485°／cmd 的 autotest 為 FAIL。−10° 量到 −11.1°，−20° 有一筆未在 3 秒內穩定。0° 與 +10° 較前一天整體偏移約 −0.4～−0.5°，組裝與歸零的日間變動與欲修正的約 1° 偏差同量級。低頭係數恢復為 0.52°／cmd，保留分段架構與預設補償 2°。
+- Arduino-ESP32 3.3.12 執行 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware` 通過，Flash 937,431 bytes、全域 RAM 47,972 bytes。Windows 專案 .venv 以 Matplotlib Agg 執行 `python -B -m pytest -q -p no:cacheprovider`，89 項通過。本次未燒錄。

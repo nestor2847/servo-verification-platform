@@ -52,7 +52,7 @@ python uav_hw_v8.py flight --port COM5 --interactive
 Yaw 比例暫採 0.48°／命令度，取自陀螺儀積分推估，仍需外部量具驗證。[飛行與 Yaw 實測報告](docs/TEST_REPORT_2026-12-06_FLIGHT.md)
 
 
-TRACK 抬頭補償預設 8°，方向反轉時以 300 ms 線性加減。Pitch 目標仍限制為 −40～+30°，補償後使用獨立的伺服界限。可用 `STATUS` 比對 `TRACK_COMP`（實際補償角度）與 `OUT_P`（已寫入的 Pitch cmd）。比較 monitor 與 flight 的取樣率時，可在 monitor 輸入 `TIMING` 查看從上電或上次 TIMING RESET 起的各階段最大耗時，以及累計跳過時槽和傳送失敗。可先送 TIMING RESET 清零，再測量同一趟。韌體以同步方式送出遙測，優先保留已取得的資料。Ctrl+C 會讓 GUI 在安全點退出，連線模式會嘗試送 STREAM OFF、HOME，關閉序列埠並印出資料摘要。
+TRACK 抬頭補償預設 2°，方向反轉時以 300 ms 線性加減。Pitch 的 ANGLE 與 TRACK 共用分段換算，抬頭與低頭目前均為 0.52°／cmd。Pitch 目標仍限制為 −40～+30°，補償後使用獨立的伺服界限。可用 `STATUS` 比對 `TRACK_COMP`（實際補償角度）與 `OUT_P`（已寫入的 Pitch cmd）。比較 monitor 與 flight 的取樣率時，可在 monitor 輸入 `TIMING` 查看從上電或上次 TIMING RESET 起的各階段最大耗時，以及累計跳過時槽和傳送失敗。可先送 TIMING RESET 清零，再測量同一趟。韌體以同步方式送出遙測，優先保留已取得的資料。Ctrl+C 會讓 GUI 在安全點退出，連線模式會嘗試送 STREAM OFF、HOME，關閉序列埠並印出資料摘要。
 
 
 ## 手持遙控 V1｜桌上型雲台
