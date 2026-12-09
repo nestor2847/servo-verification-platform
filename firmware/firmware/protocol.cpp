@@ -6,6 +6,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if ENABLE_PET
+// 函式在 pet.h 定義，由 firmware.ino 包含。
+namespace pet { bool command(const char* arg); }
+#endif
+
 void Protocol::recordSampleTiming(uint32_t slots, uint32_t imuUs) {
   skippedSlots_ += slots - 1;
   if (imuUs > maxImuUs_) maxImuUs_ = imuUs;
@@ -62,6 +67,14 @@ void Protocol::command(uint32_t now, ServoCtrl& servo, const ImuMpu6050& imu, At
 #if ENABLE_REMOTE
   if (remoteInput.command(servo, verb, arg, value, extra)) {
     if (remoteInput.enabled()) tracking_ = false;
+    return;
+  }
+#endif
+
+#if ENABLE_PET
+  if (strcmp(verb, "PET") == 0 && arg && !value) {
+    if (pet::command(arg)) Serial.printf("OK PET %s\n", arg);
+    else Serial.println("ERR PET");
     return;
   }
 #endif
@@ -168,7 +181,7 @@ void Protocol::command(uint32_t now, ServoCtrl& servo, const ImuMpu6050& imu, At
     errno = 0;
     const float number = raw ? static_cast<float>(strtol(value, &end, 10)) : strtof(value, &end);
     if (errno || end == value || *end || !isfinite(number) ||
-        (raw && (number < Config::RawMin || number > Config::RawMax))) {
+        (raw && (number < Config::rawMinForAxis(arg[0]) || number > Config::RawMax))) {
       Serial.println("ERR RANGE");
     } else if (!servo.ready()) {
       Serial.println("ERR SERVO");

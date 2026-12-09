@@ -197,6 +197,10 @@ bool RemoteInput::command(ServoCtrl& servo, const char* verb, const char* arg, c
   } else if (arg && !strcmp(arg, "ON") && !extra &&
              (!value || !strcmp(value, "ESPNOW") || !strcmp(value, "WIRED"))) {
     const Source requested = value && !strcmp(value, "WIRED") ? Source::Wired : Source::EspNow;
+    if (ENABLE_PET && requested == Source::Wired) {
+      Serial.println("ERR REMOTE WIRED DISABLED BY PET");
+      return true;
+    }
     if (source_ != requested || failed_) {
       stop(servo);
       source_ = requested;
@@ -286,7 +290,7 @@ void RemoteInput::update(ServoCtrl& servo, bool motionReady) {
     if (active_) {
       const float p = Config::REMOTE_PITCH_SIGN * remainderf(handPitch_ - zeroPitch_, 360);
       const float y = Config::REMOTE_ROLL_SIGN * remainderf(handRoll_ - zeroRoll_, 360);
-      if (!servo.track(RemoteLogic::relativeTarget(startPitch_, p, Config::PitchMin, Config::PitchMax),
+      if (!servo.track(RemoteLogic::relativeTarget(startPitch_, p, Config::PitchMin, Config::PitchTrackMax),
                        RemoteLogic::relativeTarget(startYaw_, y, Config::YawMin, Config::YawMax), millis())) {
         servo.holdTrack(millis());
         active_ = armed_ = false;

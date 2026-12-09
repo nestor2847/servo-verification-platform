@@ -232,3 +232,11 @@ S2 Mini IMU 模式依使用者確認的 90° 安裝預設交換 Pitch／Roll，�
 
 - 低頭係數 0.485°／cmd 的 autotest 為 FAIL。−10° 量到 −11.1°，−20° 有一筆未在 3 秒內穩定。0° 與 +10° 較前一天整體偏移約 −0.4～−0.5°，組裝與歸零的日間變動與欲修正的約 1° 偏差同量級。低頭係數恢復為 0.52°／cmd，保留分段架構與預設補償 2°。
 - Arduino-ESP32 3.3.12 執行 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware` 通過，Flash 937,431 bytes、全域 RAM 47,972 bytes。Windows 專案 .venv 以 Matplotlib Agg 執行 `python -B -m pytest -q -p no:cacheprovider`，89 項通過。本次未燒錄。
+
+
+## 寵物模式（pet-mode 分支）
+
+- 移植已實機測試的 `pet.h`，沿用背景 OLED 動畫與 ISD1820 語音。啟用時保留 ESP-NOW 並拒絕 Wire1 有線遙控。autotest 報告完成後才使用獨立串列連線送 `RAW P -45` 與 `PET HAPPY`／`PET SAD`，支援 `--no-pet-pose`。下次 autotest 先回 HOME，再走原有歸零路徑。
+- TRACK 與手持遙控的 Pitch 上限擴為 +70°，Pitch RAW 與 TRACK 的伺服命令下限為 −45。ANGLE 維持 +30° 的校正上限，Yaw RAW 下限維持 0。+30° 以上僅供展示。
+- Arduino-ESP32 3.3.12 使用 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware` 編譯通過，Flash 959,075 bytes、全域 RAM 48,340 bytes。另加 `--build-property compiler.cpp.extra_flags=-DENABLE_PET=0` 編譯通過，Flash 937,463 bytes、全域 RAM 47,972 bytes。
+- Windows .venv 以 Matplotlib Agg 執行 `python -B -m pytest -q -p no:cacheprovider`，92 項通過。合併版本未燒錄。待實機確認報告後重新開啟序列埠的展示流程與 Wire1 互斥。
