@@ -3,7 +3,13 @@
 using namespace Config;
 
 static constexpr float pitchServo(float degrees) {
-  return PitchCenter - degrees / PitchDegPerCmd;
+  const float scale = degrees < 0.0f ? PitchDegPerCmdDown : PitchDegPerCmdUp;
+  return PitchCenter - degrees / scale;
+}
+
+static constexpr float pitchDegreesFromCommand(float command) {
+  const float offset = PitchCenter - command;
+  return offset * (offset < 0.0f ? PitchDegPerCmdDown : PitchDegPerCmdUp);
 }
 
 static constexpr float yawServo(float degrees) {
@@ -55,6 +61,17 @@ constexpr bool trackPitchHasHeadroom() {
 static_assert(PitchTrackCmdMin >= RawMin && PitchTrackCmdMax <= RawMax &&
               PitchTrackCmdMin < PitchTrackCmdMax, "TRACK mechanical limits are within servo range");
 static_assert(trackPitchHasHeadroom(), "TRACK +22 through +30 has distinct safe PWM outputs");
+static_assert(pitchServo(0) == PitchCenter &&
+              pitchServo(20) == PitchCenter - 20.0f / PitchDegPerCmdUp &&
+              pitchServo(-20) == PitchCenter + 20.0f / PitchDegPerCmdDown,
+              "Pitch conversion uses the calibrated coefficient on each side of home");
+static_assert(pitchTrackCommand(-1, 2) == pitchServo(1) &&
+              pitchTrackCommand(-10, 2) == pitchServo(-8),
+              "TRACK selects the coefficient using the compensated angle");
+static_assert(pitchDegreesFromCommand(PitchCenter) == 0 &&
+              pitchDegreesFromCommand(PitchCenter - 10) == 10 * PitchDegPerCmdUp &&
+              pitchDegreesFromCommand(PitchCenter + 10) == -10 * PitchDegPerCmdDown,
+              "Pitch command telemetry uses the inverse calibration");
 static_assert(pitchTrackCommand(PitchMax, PitchTrackBacklashMaxDeg) == PitchTrackCmdMin,
               "Maximum TRACK compensation respects the mechanical limit");
 static_assert(pitchTrackCommand(PitchMin, 0) == PitchTrackCmdMax &&
@@ -118,7 +135,7 @@ void ServoCtrl::flushPwm() {
     if (trackActive_) {
       appliedBacklash_ = requestedBacklash_;
       // 顯示機構界限裁切後、實際套用到 PWM 的角度補償。
-      effectiveTrackBacklash_ = (pitchServo(pitchDeg_) - pitchOutput_) * PitchDegPerCmd;
+      effectiveTrackBacklash_ = max(0.0f, pitchDegreesFromCommand(pitchOutput_) - pitchDeg_);
     }
   }
   if (pitchPwm_.calls + yawPwm_.calls != calls) {
@@ -276,7 +293,7 @@ void ServoCtrl::applyTrack(uint32_t now) {
 bool ServoCtrl::raw(char axis, int command) {
   if (!ready_ || command < RawMin || command > RawMax) return false;
   if (axis == 'P') {
-    pitchDeg_ = (PitchCenter - command) * PitchDegPerCmd;
+    pitchDeg_ = pitchDegreesFromCommand(command);
     setPitch(command);
     return true;
   }
