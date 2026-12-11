@@ -274,10 +274,26 @@ def test_pet_pose_is_sent_after_autotest_reports(tmp_path, capsys, pitch_bias, e
 
 
 def test_fake_yawtest(tmp_path):
-    device = FakeDevice()
+    class PosedDevice(FakeDevice):
+        def __init__(self):
+            super().__init__(zero_message=False, calibrated=True)
+            self.cmd_p = self.actual_p = (90 + 45) * 0.52
+            self.sent_at = []
+
+        def write(self, text):
+            self.sent_at.append(self.now())
+            super().write(text)
+
+    device = PosedDevice()
     args = v8.parse_args(["yawtest", "--port", "FAKE", "--out", str(tmp_path)])
     assert v8.run(args, lambda port, baud: device, label="模擬")
+    assert device.commands[:4] == ["STATUS", "HOME", "STREAM ON", "ANGLE Y 20"]
+    assert device.sent_at[2] >= device.sent_at[1] + 2
+    assert "ZERO" not in device.commands
     [out] = tmp_path.iterdir()
+    with (out / "raw.csv").open(encoding="utf-8", newline="") as stream:
+        samples = list(csv.DictReader(stream))
+    assert samples and all(float(sample["cmdP"]) == 0 for sample in samples)
     with (out / "results.csv").open(encoding="utf-8", newline="") as stream:
         rows = list(csv.DictReader(stream))
     assert len(rows) == 4 and all(row["direction_ok"] == "True" for row in rows)

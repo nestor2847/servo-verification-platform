@@ -948,6 +948,12 @@ def run(args, device_factory=SerialDevice, *, label="實測", interrupt=None):
                                     home_first=args.mode == "autotest")
         if args.mode == "monitor":
             print("如雲台曾被移動，請在 HOME 後輸入 ZERO")
+        if args.mode == "yawtest":
+            # 上一輪可能停在 RAW P -45 展示姿勢，MPU6050 隨 Pitch 抬頭。
+            # 先回 HOME，避免陀螺儀 Z 軸與 Yaw 轉軸不對齊，造成量測偏小或方向誤判。
+            session.require("HOME")
+            for _ in session.until(session.now() + 2):
+                pass
         session.require("STREAM ON")
         if args.mode == "monitor":
             return monitor(session)

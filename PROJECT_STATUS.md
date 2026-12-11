@@ -240,3 +240,9 @@ S2 Mini IMU 模式依使用者確認的 90° 安裝預設交換 Pitch／Roll，�
 - TRACK 與手持遙控的 Pitch 上限擴為 +70°，Pitch RAW 與 TRACK 的伺服命令下限為 −45。ANGLE 維持 +30° 的校正上限，Yaw RAW 下限維持 0。+30° 以上僅供展示。
 - Arduino-ESP32 3.3.12 使用 `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/firmware` 編譯通過，Flash 959,075 bytes、全域 RAM 48,340 bytes。另加 `--build-property compiler.cpp.extra_flags=-DENABLE_PET=0` 編譯通過，Flash 937,463 bytes、全域 RAM 47,972 bytes。
 - Windows .venv 以 Matplotlib Agg 執行 `python -B -m pytest -q -p no:cacheprovider`，92 項通過。合併版本未燒錄。待實機確認報告後重新開啟序列埠的展示流程與 Wire1 互斥。
+
+
+### Yawtest 起始回位（2026-12-11）
+
+- yawtest 完成既有零點檢查後送 HOME 並等 2 秒才開串流，避免從上一輪展示姿勢開始量測。已校正時沿用原零點。
+- Windows 專案 .venv、Python 3.12.10、Matplotlib Agg 執行 `.venv\Scripts\python.exe -m pytest`，92 項通過。模擬測試確認回位指令的順序與等待時間。本次未燒錄，待在實機比較展示姿勢回位前後。
