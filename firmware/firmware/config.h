@@ -1,6 +1,10 @@
 #pragma once
 #include <Arduino.h>
 
+#ifndef ENABLE_PET
+#define ENABLE_PET 1
+#endif
+
 #ifndef ENABLE_REMOTE
 #define ENABLE_REMOTE 1
 #endif
@@ -30,9 +34,12 @@ constexpr float YawDegPerCmd = 0.48f;
 constexpr float PitchTrackBacklashDeg = 2.0f, PitchTrackBacklashMaxDeg = 15.0f;
 constexpr uint32_t PitchTrackRampMs = 300;
 constexpr float PitchMin = -40, PitchMax = 30, YawMin = -40, YawMax = 40;
-constexpr int RawMin = 0, RawMax = 180;
-// autotest 預定位 ANGLE P 30 的單向趨近已實測使用 cmd 12。
-constexpr float PitchTrackCmdMin = 12.0f;
+// TRACK／遙控專用；超過 ANGLE 的 +30° 校正上限只供展示。
+constexpr float PitchTrackMax = 70;
+constexpr int PitchRawMin = -45, YawRawMin = 0, RawMax = 180;
+constexpr int rawMinForAxis(char axis) { return axis == 'P' ? PitchRawMin : YawRawMin; }
+// RAW P -45 在桌面測試已確認可到展示姿勢。
+constexpr float PitchTrackCmdMin = -45.0f;
 // 以低頭係數換算 -40° 對應的伺服命令上限。
 constexpr float PitchTrackCmdMax = PitchCenter - PitchMin / PitchDegPerCmdDown;
 constexpr int Overshoot = 20;

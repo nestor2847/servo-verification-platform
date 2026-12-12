@@ -205,7 +205,7 @@ def test_status_fallback_and_bad_line(tmp_path):
 
 def run_fake_autotest(output, *, compare=False):
     device = FakeDevice()
-    argv = ["autotest", "--port", "FAKE", "--out", str(output)]
+    argv = ["autotest", "--port", "FAKE", "--no-pet-pose", "--out", str(output)]
     if compare:
         argv.append("--compare")
     ok = v8.run(v8.parse_args(argv), lambda port, baud: device, label="模擬")
@@ -226,11 +226,74 @@ def test_fake_autotest(tmp_path):
     assert "模擬" in report and "**PASS**" in report and "校正前後比較" in report
 
 
+@pytest.mark.parametrize(("pitch_bias", "expected", "mood", "supported"), [
+    (0, True, "HAPPY", True),
+    (4, False, "SAD", True),
+    (0, True, "HAPPY", False),
+])
+def test_pet_pose_is_sent_after_autotest_reports(tmp_path, capsys, pitch_bias, expected, mood, supported):
+    class MeasurementDevice(FakeDevice):
+        def read(self, timeout):
+            item = super().read(timeout)
+            if item is not None and item[1].startswith("$D,"):
+                stamp, line = item
+                fields, pitch = line.rsplit(",", 1)
+                return stamp, f"{fields},{float(pitch) + pitch_bias:.3f}"
+            return item
+
+    measurement = MeasurementDevice(zero_message=False)
+    measurement.cmd_p = measurement.actual_p = (90 + 45) * 0.52
+    snapshots = {}
+
+    class PoseDevice(FakeDevice):
+        def write(self, text):
+            if text.startswith("PET ") and supported:
+                self.commands.append(text)
+                self.pending.append((self.clock, f"OK {text}"))
+            else:
+                super().write(text)
+
+    pose = PoseDevice(zero_message=False)
+
+    def factory(_port, _baud):
+        if not measurement.closed:
+            return measurement
+        [out] = tmp_path.iterdir()
+        for name in ("raw.csv", "results.csv", "report.md"):
+            snapshots[out / name] = (out / name).read_bytes()
+        return pose
+
+    args = v8.parse_args(["autotest", "--port", "FAKE", "--targets", "10", "--repeats", "1",
+                         "--out", str(tmp_path)])
+    assert v8.run(args, factory, label="模擬") is expected
+    assert measurement.commands[:3] == ["STATUS", "HOME", "ANGLE P 30"]
+    assert measurement.commands[-2:] == ["STREAM OFF", "HOME"]
+    assert pose.commands == ["RAW P -45", f"PET {mood}"] and pose.closed
+    assert all(path.read_bytes() == content for path, content in snapshots.items())
+    assert ("韌體不支援寵物展示指令" in capsys.readouterr().out) is not supported
+
+
 def test_fake_yawtest(tmp_path):
-    device = FakeDevice()
+    class PosedDevice(FakeDevice):
+        def __init__(self):
+            super().__init__(zero_message=False, calibrated=True)
+            self.cmd_p = self.actual_p = (90 + 45) * 0.52
+            self.sent_at = []
+
+        def write(self, text):
+            self.sent_at.append(self.now())
+            super().write(text)
+
+    device = PosedDevice()
     args = v8.parse_args(["yawtest", "--port", "FAKE", "--out", str(tmp_path)])
     assert v8.run(args, lambda port, baud: device, label="模擬")
+    assert device.commands[:4] == ["STATUS", "HOME", "STREAM ON", "ANGLE Y 20"]
+    assert device.sent_at[2] >= device.sent_at[1] + 2
+    assert "ZERO" not in device.commands
     [out] = tmp_path.iterdir()
+    with (out / "raw.csv").open(encoding="utf-8", newline="") as stream:
+        samples = list(csv.DictReader(stream))
+    assert samples and all(float(sample["cmdP"]) == 0 for sample in samples)
     with (out / "results.csv").open(encoding="utf-8", newline="") as stream:
         rows = list(csv.DictReader(stream))
     assert len(rows) == 4 and all(row["direction_ok"] == "True" for row in rows)
@@ -417,11 +480,12 @@ def test_pitch_run_uses_fresh_calibration_before_stream(tmp_path, compare):
         argv.append("--compare")
     assert v8.run(v8.parse_args(argv), lambda _port, _baud: device, label="模擬")
 
-    assert device.commands[:6] == ["STATUS", "ANGLE P 30", "HOME", "ZERO", "STATUS", "STREAM ON"]
+    assert device.commands[:7] == ["STATUS", "HOME", "ANGLE P 30", "HOME", "ZERO", "STATUS", "STREAM ON"]
     assert device.commands.count("ZERO") == 1
-    assert device.sent_at[2][1] >= device.sent_at[1][1] + 1.5
-    assert device.sent_at[3][1] >= device.sent_at[2][1] + 2
-    assert device.sent_at[5][1] >= device.zero_at
+    assert device.sent_at[2][1] >= device.sent_at[1][1] + 2
+    assert device.sent_at[3][1] >= device.sent_at[2][1] + 1.5
+    assert device.sent_at[4][1] >= device.sent_at[3][1] + 2
+    assert device.sent_at[6][1] >= device.zero_at
     [report] = tmp_path.glob("*/report.md")
     body = report.read_text(encoding="utf-8")
     assert "本次零點校正：pitch0 = -2.50°，陀螺儀偏移 = 1.25,2.50,-3.00 counts" in body

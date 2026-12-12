@@ -58,7 +58,7 @@ constexpr bool trackPitchHasHeadroom() {
   }
   return true;
 }
-static_assert(PitchTrackCmdMin >= RawMin && PitchTrackCmdMax <= RawMax &&
+static_assert(PitchTrackCmdMin >= PitchRawMin && PitchTrackCmdMax <= RawMax &&
               PitchTrackCmdMin < PitchTrackCmdMax, "TRACK mechanical limits are within servo range");
 static_assert(trackPitchHasHeadroom(), "TRACK +22 through +30 has distinct safe PWM outputs");
 static_assert(pitchServo(0) == PitchCenter &&
@@ -72,7 +72,7 @@ static_assert(pitchDegreesFromCommand(PitchCenter) == 0 &&
               pitchDegreesFromCommand(PitchCenter - 10) == 10 * PitchDegPerCmdUp &&
               pitchDegreesFromCommand(PitchCenter + 10) == -10 * PitchDegPerCmdDown,
               "Pitch command telemetry uses the inverse calibration");
-static_assert(pitchTrackCommand(PitchMax, PitchTrackBacklashMaxDeg) == PitchTrackCmdMin,
+static_assert(pitchTrackCommand(PitchTrackMax, PitchTrackBacklashMaxDeg) == PitchTrackCmdMin,
               "Maximum TRACK compensation respects the mechanical limit");
 static_assert(pitchTrackCommand(PitchMin, 0) == PitchTrackCmdMax &&
               pitchTrackCommand(PitchMin, PitchTrackBacklashDeg) < PitchTrackCmdMax,
@@ -184,7 +184,7 @@ void ServoCtrl::setPitch(int command) {
   if (approach_ && command == pitchTarget_) return;
   pitchTarget_ = command;
   approach_ = command < pitchOutput_;
-  const int output = approach_ ? max(RawMin, command - Overshoot) : command;
+  const int output = approach_ ? max(PitchRawMin, command - Overshoot) : command;
   approachApplied_ = false;
   requestedPitchOutput_ = output;
   pitchPwm_.requested = integerDuty(output);
@@ -255,7 +255,7 @@ bool ServoCtrl::setBacklash(float degrees) {
 bool ServoCtrl::track(float pitch, float yaw, uint32_t now) {
   // 兩軸都合法才接受；取消未完成的單向趨近，直接更新 PWM。
   if (!ready_ || !isfinite(pitch) || !isfinite(yaw) ||
-      pitch < PitchMin || pitch > PitchMax || yaw < YawMin || yaw > YawMax) return false;
+      pitch < PitchMin || pitch > PitchTrackMax || yaw < YawMin || yaw > YawMax) return false;
   approach_ = false;
   // 相同的原始目標保留上一個移動方向。串流回報原始目標，補償僅作用於 PWM。
   trackPitchRising_ = pitchRising(trackPitchRising_, pitchDeg_, pitch);
@@ -291,7 +291,7 @@ void ServoCtrl::applyTrack(uint32_t now) {
 }
 
 bool ServoCtrl::raw(char axis, int command) {
-  if (!ready_ || command < RawMin || command > RawMax) return false;
+  if (!ready_ || (axis != 'P' && axis != 'Y') || command < rawMinForAxis(axis) || command > RawMax) return false;
   if (axis == 'P') {
     pitchDeg_ = pitchDegreesFromCommand(command);
     setPitch(command);

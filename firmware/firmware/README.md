@@ -14,13 +14,14 @@ UART 使用 **921600 baud**，指令以 CR 或 LF 結尾。開機先回 HOME，�
 | 指令 | 功能 |
 |---|---|
 | `HOME` | 兩軸回 0° |
-| `TRACK -15 30` | 同時設定 Pitch 與 Yaw 的實際角度，沿用 ANGLE 範圍，略過 Pitch 單向趨近。成功無回應，錯誤回 ERR |
+| `TRACK -15 30` | 同時設定 Pitch 與 Yaw 目標，Pitch −40°～+70°，Yaw −40°～+40°，略過 Pitch 單向趨近。成功無回應，錯誤回 ERR |
 | `BACKLASH 8` | 即時設定 TRACK 抬頭方向補償，允許 0～15°，STATUS 顯示 BACKLASH |
 | `ANGLE P 10` | 以實際角度為目標，Pitch −40°～+30°，正值抬頭 |
 | `ANGLE Y 10` | 以實際角度為目標，Yaw −40°～+40°，從上往下看順時針為正 |
-| `RAW P 90`、`RAW Y 115` | 直接指定整數伺服命令 0～180，供校正使用 |
+| `RAW P 90`、`RAW Y 115` | 直接指定整數伺服命令，Pitch −45～180，Yaw 0～180 |
 | `ZERO` | HOME 且 Pitch 趨近完成時才能執行；先回 `OK ZERO START`，完成時回 `OK ZERO` |
 | `STATUS` | 顯示目標角度、伺服命令、IMU、WHO_AM_I、零點及陀螺儀偏移 |
+| `PET HAPPY`、`PET SAD` | 寵物模式開啟時顯示 PASS 或 FAIL 表情 |
 | `STREAM ON`、`STREAM OFF` | 開關資料串流，開機預設關閉 |
 
 串流欄位為 `$D,seq,time_ms,cmdP,cmdY,ax,ay,az,gx,gy,gz,roll,pitch`。序號從 0 起，按實際輸出行計數。目標與姿態是度，姿態相對 HOME；加速度為原始 counts，陀螺儀為扣偏移後的 counts（32.8 counts/(°/s)）。資料在校正完成後開始輸出，校正中或 IMU 無有效資料時暫停。
@@ -42,7 +43,7 @@ UART 使用 **921600 baud**，指令以 CR 或 LF 結尾。開機先回 HOME，�
 `TRACK` 適用於連續追蹤。它保留伺服命令與脈寬（µs）的小數，最後才換算為最近的 16-bit duty。以 50 Hz 及現有校正比例估算，1 個 duty 約為 0.305 µs、即約 0.029°，Pitch 整數命令每階約 0.52°。這是 PWM 指令解析度，實際行程仍受伺服死區與機構間隙影響。`ANGLE` 與 `RAW` 沿用原本的整數命令、脈寬換算與 Pitch 單向趨近。有效指令超過 500 ms 未更新時，保持當前輸出並只送一次 `WARN TRACK TIMEOUT`。接受 `HOME`、`ANGLE` 或 `RAW` 後退出追蹤。正常結束由 Python 送 HOME。IMU 故障仍沿用既有回 HOME 與復原流程。
 
 
-TRACK 的 Pitch 原始目標增加時套用間隙補償（預設 2°），減少時歸零，持平時保留方向。使用者 Pitch 目標限制為 −40～+30°。補償後換算成伺服 cmd，再套用獨立的 `PitchTrackCmdMin`／`PitchTrackCmdMax` 與既有脈寬限制。抬頭端 cmd 12 沿用 autotest 預定位的單向趨近界限，低頭端以 0.52°／cmd 換算，對應 −40° 的 cmd 約 166.92。資料行 cmdP 維持原始目標。BACKLASH 設定只保存在 RAM，下次 TRACK 取用，設定本身不會移動伺服。ANGLE 與 TRACK 共用 Pitch 分段換算，抬頭和低頭目前均為 0.52°／cmd。ANGLE 仍四捨五入為整數 cmd，RAW 仍直接指定 cmd，兩者保留原本的 Pitch 單向趨近。
+TRACK 的 Pitch 原始目標增加時套用間隙補償（預設 2°），減少時歸零，持平時保留方向。TRACK Pitch 目標限制為 −40～+70°，+30° 以上僅供展示，尚未校正。ANGLE 上限維持 +30°。補償後換算成伺服 cmd，再套用獨立的 `PitchTrackCmdMin`／`PitchTrackCmdMax` 與既有脈寬限制。抬頭端 cmd −45 對應已實測的展示姿勢，低頭端以 0.52°／cmd 換算，對應 −40° 的 cmd 約 166.92。資料行 cmdP 維持原始目標。BACKLASH 設定只保存在 RAM，下次 TRACK 取用，設定本身不會移動伺服。ANGLE 與 TRACK 共用 Pitch 分段換算，抬頭和低頭目前均為 0.52°／cmd。ANGLE 仍四捨五入為整數 cmd，RAW 仍直接指定 cmd，Pitch 接受 −45～180，Yaw 接受 0～180。ANGLE 與 RAW 均保留 Pitch 單向趨近。
 
 
 ### TRACK 漸變與取樣診斷

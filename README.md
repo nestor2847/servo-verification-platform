@@ -52,7 +52,7 @@ python uav_hw_v8.py flight --port COM5 --interactive
 Yaw 比例暫採 0.48°／命令度，取自陀螺儀積分推估，仍需外部量具驗證。[飛行與 Yaw 實測報告](docs/TEST_REPORT_2026-12-06_FLIGHT.md)
 
 
-TRACK 抬頭補償預設 2°，方向反轉時以 300 ms 線性加減。Pitch 的 ANGLE 與 TRACK 共用分段換算，抬頭與低頭目前均為 0.52°／cmd。Pitch 目標仍限制為 −40～+30°，補償後使用獨立的伺服界限。可用 `STATUS` 比對 `TRACK_COMP`（實際補償角度）與 `OUT_P`（已寫入的 Pitch cmd）。比較 monitor 與 flight 的取樣率時，可在 monitor 輸入 `TIMING` 查看從上電或上次 TIMING RESET 起的各階段最大耗時，以及累計跳過時槽和傳送失敗。可先送 TIMING RESET 清零，再測量同一趟。韌體以同步方式送出遙測，優先保留已取得的資料。Ctrl+C 會讓 GUI 在安全點退出，連線模式會嘗試送 STREAM OFF、HOME，關閉序列埠並印出資料摘要。
+TRACK 抬頭補償預設 2°，方向反轉時以 300 ms 線性加減。Pitch 的 ANGLE 與 TRACK 共用分段換算，抬頭與低頭目前均為 0.52°／cmd。ANGLE 的 Pitch 目標維持 −40～+30°。主板 TRACK 及遙控可到 +70°，超過 +30° 的區間僅供展示，尚未校正。TRACK 補償後使用獨立的伺服界限。可用 `STATUS` 比對 `TRACK_COMP`（實際補償角度）與 `OUT_P`（已寫入的 Pitch cmd）。比較 monitor 與 flight 的取樣率時，可在 monitor 輸入 `TIMING` 查看從上電或上次 TIMING RESET 起的各階段最大耗時，以及累計跳過時槽和傳送失敗。可先送 TIMING RESET 清零，再測量同一趟。韌體以同步方式送出遙測，優先保留已取得的資料。Ctrl+C 會讓 GUI 在安全點退出，連線模式會嘗試送 STREAM OFF、HOME，關閉序列埠並印出資料摘要。
 
 
 ## 手持遙控 V1｜桌上型雲台
@@ -64,7 +64,7 @@ TRACK 抬頭補償預設 2°，方向反轉時以 300 ms 線性加減。Pitch �
 .venv\Scripts\python.exe uav_remote.py --port COM5 --wired
 ```
 
-主板串列指令支援 REMOTE ON［ESPNOW／WIRED］、REMOTE OFF、STATUS。任何 HOME、ANGLE、RAW P／Y 或 TRACK 指令先接管並關閉遙控。監看視窗可用 Esc 或 Ctrl+C 結束，會送 REMOTE OFF、停串流、回 HOME。輸出儲存於 Git 忽略的 logs/remote_*。無線與有線使用相同的 deadman、相對角度及行程限制。
+主板串列指令支援 REMOTE ON［ESPNOW／WIRED］、REMOTE OFF、STATUS。使用 Wire1 有線備案時須以 `ENABLE_PET=0` 編譯主板韌體。任何 HOME、ANGLE、RAW P／Y 或 TRACK 指令先接管並關閉遙控。監看視窗可用 Esc 或 Ctrl+C 結束，會送 REMOTE OFF、停串流、回 HOME。輸出儲存於 Git 忽略的 logs/remote_*。無線與有線使用相同的 deadman、相對角度及行程限制。
 
 ### 板卡與接線
 
@@ -104,3 +104,34 @@ ESP-NOW 兩端預設頻道 1，主板會鎖定第一個合法 MAC，或以 REMOT
 5. 有線測試在 OFF 後若立即重新打開，可能需等上一輪 Wire1 讀取完成後再送一次 REMOTE ON WIRED。
 
 [手持遙控 V1 規格](docs/REMOTE_SPEC.md)
+
+## 寵物模式
+
+主板的 `ENABLE_PET` 預設為 1。OLED 與語音由另一核心負責，使用雲台既有的 IMU 資料。
+
+| 動作 | 顯示與反應 |
+| --- | --- |
+| 雲台轉動 | 眼睛跟隨轉向 |
+| 閒置時輕推 | 眼睛看向受推方向 |
+| 閒置時碰觸 | 眼睛嚇一跳，ISD1820 播放語音 |
+| 短時間連續碰觸 | 顯示頭暈 |
+| 閒置約 10 秒 | 進入睡眠，碰觸後喚醒 |
+| `PET HAPPY`／`PET SAD` | 顯示笑眼與 PASS，或下垂眼與 FAIL，維持 6 秒 |
+
+| 模組 | 接線 |
+| --- | --- |
+| OLED SSD1306 128×64（I²C 0x3C） | VCC→3V3、GND→GND、SDA→GPIO25、SCL→GPIO26（Wire1） |
+| ISD1820 | VCC→3V3、GND→GND、PLAYE→GPIO27 |
+
+主板編譯使用 Adafruit SSD1306、Adafruit GFX Library、Adafruit BusIO。OLED 與 ISD1820 的腳位和有線備案共用，開啟寵物模式時 `REMOTE ON WIRED` 回覆 `ERR REMOTE WIRED DISABLED BY PET`。ESP-NOW 仍可使用。
+
+手動展示時，可在 monitor 送 `RAW P -45`，再送 `PET HAPPY` 或 `PET SAD`，最後送 `HOME` 回位。執行 autotest 時，Python 先完成量測、關閉紀錄並產生報告，再以獨立串列連線送展示姿勢及 PASS／FAIL 表情。使用 `--no-pet-pose` 可跳過展示，舊韌體不支援時只顯示提示。下次 autotest 從 HOME 開始，再執行原有的固定路徑歸零。TRACK 和遙控的 +30° 以上、以及 `RAW P -45` 均僅供未校正的展示。
+
+| `pet.h` 參數 | 預設值與用途 |
+| --- | --- |
+| `BumpGyroDps` | 80°／s，碰觸的角速度門檻 |
+| `NudgeGyroDps` | 25°／s，輕推的角速度門檻 |
+| `QuietMs` | 800 ms，目標角度停止改變後才啟用閒置互動 |
+| `SleepAfterMs` | 10,000 ms，進入睡眠前的閒置時間 |
+| `EyeYawSign` | −1，控制眼睛跟隨 Yaw 的左右方向 |
+| `NudgeYawSign` | +1，可單獨反轉輕推時眼睛的左右方向 |

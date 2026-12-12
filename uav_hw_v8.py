@@ -216,7 +216,7 @@ class Session:
         while self.now() < deadline:
             yield self.receive(min(0.10, deadline - self.now()))
 
-    def wait_ready(self, *, recalibrate=False):
+    def wait_ready(self, *, recalibrate=False, home_first=False):
         deadline = self.now() + 10
         status = "尚無 STATUS 回應"
         homed = False
@@ -228,6 +228,11 @@ class Session:
             if status.startswith("OK STATUS"):
                 fields = status.split()
                 if recalibrate and ("ZERO=YES" in fields or "ZERO=NO" in fields):
+                    if home_first:
+                        # 上次展示可能停在 RAW P -45，先回 HOME 再走原有歸零路徑。
+                        self.require("HOME")
+                        for _ in self.until(self.now() + 2):
+                            pass
                     # 以固定方向回 HOME，減少齒隙造成的零點差異。
                     self.require("ANGLE P 30")
                     for _ in self.until(self.now() + 1.5):
@@ -871,6 +876,7 @@ def parse_args(argv=None):
             command.add_argument("--repeats", type=int, default=3)
             command.add_argument("--compare", action="store_true")
             command.add_argument("--live", action="store_true", help="測試時顯示即時 Pitch 曲線")
+            command.add_argument("--no-pet-pose", action="store_true", help="測試結束後略過寵物展示")
             command.add_argument("--max-mean-error", type=float, default=3.0)
             command.add_argument("--max-std", type=float, default=1.0)
     args = parser.parse_args(argv)
@@ -888,6 +894,36 @@ def parse_args(argv=None):
         if not all(math.isfinite(x) and x >= 0 for x in (args.max_mean_error, args.max_std)):
             parser.error("誤差與標準差門檻必須為有限非負值")
     return args
+
+
+def show_pet_result(args, device_factory, passed):
+    # 使用獨立序列連線，展示的動作與回應不會寫入已完成的量測檔。
+    mood = "HAPPY" if passed else "SAD"
+    try:
+        device = device_factory(args.port, args.baud)
+        try:
+            for command, expected in (("RAW P -45", "OK RAW P "), (f"PET {mood}", f"OK PET {mood}")):
+                device.write(command)
+                deadline = device.now() + 2.0
+                response = ""
+                while (remaining := deadline - device.now()) > 0:
+                    item = device.read(remaining)
+                    if item is None:
+                        break
+                    line = item[1].strip()
+                    if line.startswith(expected) or line.startswith("ERR"):
+                        response = line
+                        break
+                if response == "ERR UNKNOWN":
+                    print(f"提示：韌體不支援寵物展示指令 {command}。")
+                elif response.startswith("ERR"):
+                    print(f"提示：寵物展示 {command} 未執行（{response}）。")
+                elif not response:
+                    print(f"提示：寵物展示 {command} 未回覆。")
+        finally:
+            device.close()
+    except (OSError, ValueError, TimeoutError) as exc:
+        print(f"提示：無法完成寵物展示（{exc}）。")
 
 
 def run(args, device_factory=SerialDevice, *, label="實測", interrupt=None):
@@ -908,9 +944,16 @@ def run(args, device_factory=SerialDevice, *, label="實測", interrupt=None):
         device.close()
         raise
     try:
-        status = session.wait_ready(recalibrate=args.mode in ("autotest", "flight"))
+        status = session.wait_ready(recalibrate=args.mode in ("autotest", "flight"),
+                                    home_first=args.mode == "autotest")
         if args.mode == "monitor":
             print("如雲台曾被移動，請在 HOME 後輸入 ZERO")
+        if args.mode == "yawtest":
+            # 上一輪可能停在 RAW P -45 展示姿勢，MPU6050 隨 Pitch 抬頭。
+            # 先回 HOME，避免陀螺儀 Z 軸與 Yaw 轉軸不對齊，造成量測偏小或方向誤判。
+            session.require("HOME")
+            for _ in session.until(session.now() + 2):
+                pass
         session.require("STREAM ON")
         if args.mode == "monitor":
             return monitor(session)
@@ -934,7 +977,10 @@ def run(args, device_factory=SerialDevice, *, label="實測", interrupt=None):
 
     # CSV 和序列埠都已關閉，報告與終端機讀取同一份最終統計。
     if args.mode == "autotest":
-        return report_autotest(session, args, status, measurement)
+        passed = report_autotest(session, args, status, measurement)
+        if not args.no_pet_pose and not interrupted(interrupt):
+            show_pet_result(args, device_factory, passed)
+        return passed
     if args.mode == "flight":
         from uav_flight_v8 import report_flight
 

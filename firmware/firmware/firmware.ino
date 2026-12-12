@@ -1,5 +1,6 @@
 #include "protocol.h"
 #include "remote_input.h"
+#include "pet.h"
 
 ServoCtrl servo;
 ImuMpu6050 imu;
@@ -13,6 +14,7 @@ void setup() {
   if (!servo.begin()) Serial.println("ERR SERVO");
   if (!imu.begin(now)) Serial.println("ERR IMU");
   else if (servo.ready()) attitude.requestZero();
+  pet::begin();
   lastSlotUs = micros();
 }
 
@@ -33,7 +35,10 @@ void loop() {
         switch (attitude.update(sample, micros(), millis(), servo.atHome())) {
           case Attitude::Update::Calibrated: Serial.println("OK ZERO"); break;
           case Attitude::Update::CalibrationFailed: Serial.println("ERR ZERO not at HOME"); break;
-          case Attitude::Update::Filtered: protocol.sample(millis(), sample, servo, attitude); break;
+          case Attitude::Update::Filtered:
+            protocol.sample(millis(), sample, servo, attitude);
+            pet::feed(sample, servo, attitude);
+            break;
           case Attitude::Update::None: break;
         }
         break;
@@ -58,4 +63,5 @@ void loop() {
   remoteInput.update(servo, imu.ready() && !attitude.busy());
 #endif
   servo.update(millis());
+  pet::poll();
 }
