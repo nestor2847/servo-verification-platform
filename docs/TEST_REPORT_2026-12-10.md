@@ -114,8 +114,8 @@ Compare 已校正段的 −20°／−10° 最大誤差為 1.302°／1.070°，�
 - yawtest 開始前未先回 HOME，autotest 則有此步驟。疑為測試前置條件缺漏，待 12/11 對照驗證後決定是否修正。
 - Yawtest 短測試的掉包門檻與收納盒底部平整度列為後續改善。三份 12/10 yawtest 報告皆未提供停穩時間。
 
-[old-a]: <C:/Users/nesto/UAV_baseline_old_motor/autotest_20261207_150311/report.md>
-[old-f]: <C:/Users/nesto/UAV_baseline_old_motor/flight_20261207_150141/report.md>
+[old-a]: baselines/autotest_20261207_150311.md
+[old-f]: baselines/flight_20261207_150141.md
 [old-motor]: FIRMWARE_V1_SPEC.md#1-硬體
 [old-flight-doc]: TEST_REPORT_2026-12-06_FLIGHT.md
 [old-y]: ../logs/yawtest_20261206_214934/report.md
