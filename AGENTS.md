@@ -1,4 +1,4 @@
-# AI-UAV Smart Test Platform 開發規範
+# Servo Verification Platform 開發規範
 
 ## 目標與架構
 

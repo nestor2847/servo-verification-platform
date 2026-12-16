@@ -1,4 +1,6 @@
-# 專題進度
+# Servo Verification Platform 專題進度
+
+公開版儲存庫為 nestor2847/servo-verification-platform，本機專案資料夾名稱為 servo-verification-platform。
 
 更新日期 2026-12-06（Perth）。韌體 V1 與 Python V8 已整合，V8 經 PR #7 進入 main。桌上型雙軸雲台已實測姿態監看、Pitch 自動測試與校正比較。V7 繼續保留為六軸感測與互補濾波的模擬版本。
 
@@ -246,3 +248,9 @@ S2 Mini IMU 模式依使用者確認的 90° 安裝預設交換 Pitch／Roll，�
 
 - yawtest 完成既有零點檢查後送 HOME 並等 2 秒才開串流，避免從上一輪展示姿勢開始量測。已校正時沿用原零點。
 - Windows 專案 .venv、Python 3.12.10、Matplotlib Agg 執行 `.venv\Scripts\python.exe -m pytest`，92 項通過。模擬測試確認回位指令的順序與等待時間。本次未燒錄，待在實機比較展示姿勢回位前後。
+
+
+## 公開版 README 與 Python 依賴
+
+- 公開版 README 的 repo 內連結與使用範例均已核對。`requirements.txt` 由公開版 .venv 的 `pip freeze` 產生。
+- Windows、Python 3.12.10、Matplotlib Agg 執行 `.venv\Scripts\python.exe -m pytest`，92 項通過。此次為文件與套件清單更新，未燒錄。
